@@ -840,15 +840,11 @@ namespace ldx12
 
 	void CommandBuffer::CmdDraw( uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex, uint32_t firstInstance )
 	{
-		assert( isRendering_ && "CmdDraw requires an active render pass." );
-
 		wrapper_->commandList_->DrawInstanced( vertexCount, instanceCount, firstVertex, firstInstance );
 	}
 
 	void CommandBuffer::CmdDrawIndexed( uint32_t indexCount, uint32_t instanceCount, uint32_t firstIndex, int32_t vertexOffset, uint32_t firstInstance )
 	{
-		assert( isRendering_ && "CmdDrawIndexed requires an active render pass." );
-
 		wrapper_->commandList_->DrawIndexedInstanced( indexCount, instanceCount, firstIndex, vertexOffset, firstInstance );
 	}
 
