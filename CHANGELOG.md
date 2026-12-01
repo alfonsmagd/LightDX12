@@ -7,6 +7,7 @@ This file lists the main user-visible changes in each Ldx12 version.
 ### Added
 
 - Added `CommandBuffer::CmdUavBarrier(TextureHandle)` to order dependent UAV accesses without changing the texture state.
+- Added `24_AnimatedBlur`, an ImGui Smol Gaussian example with independent animated radii, HDR patterns, image loading and a draggable original/blur comparison.
 
 ### Fixed
 

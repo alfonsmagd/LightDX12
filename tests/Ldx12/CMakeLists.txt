@@ -5,6 +5,7 @@ set(ldx12_core_test_sources
     SlotMapCapacityTest.cpp
     SlotMapFragmentationTest.cpp
     SlotMapVirtualObjectTest.cpp
+    CapabilityCompatibilityTest.cpp
     AdapterSelectionTest.cpp
     GpuResourceLifecycleTest.cpp
     GpuComputeTest.cpp

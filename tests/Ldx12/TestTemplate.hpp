@@ -96,6 +96,7 @@ namespace ldx12::tests
 	void TestSlotMapStorage();
 	void TestSlotMapFragmentation();
 	void TestSlotMapVirtualObjects();
+	void TestCapabilityCompatibilityRequirements();
 	void TestGpuAdapterSelection();
 	void TestGpuResourceLifecycle();
 	void TestGpuComputeUav();

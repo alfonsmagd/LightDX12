@@ -254,6 +254,7 @@ See the [tests documentation](tests/README.md), [technical reference](Ldx12/docs
 
 | Sample |
 | --- |
+| **0. [Compatibility](samples/Compatibility)** — checks the GPU requirements, initializes Ldx12 and reports whether you can continue with the samples. |
 | **1. [Triangle](samples/Triangle)**<br>[![Triangle](examples/images/01-triangle.png)](samples/Triangle) |
 | **2. [ViewportScissor](samples/ViewportScissor)**<br>[![ViewportScissor](examples/images/02-viewport-scissor.png)](samples/ViewportScissor) |
 | **3. [CBSRVCubes](samples/CBSRVCubes)**<br>[![CBSRVCubes](examples/images/03-cbsrv-cubes-0.4.0.png)](samples/CBSRVCubes) |
@@ -271,5 +272,6 @@ See the [tests documentation](tests/README.md), [technical reference](Ldx12/docs
 | **19. [MultiDrawIndirect glTF](samples/DrawIndirectGltf)**<br>[![MultiDrawIndirect glTF](examples/images/19-multidraw-indirect-gltf-0.4.0.png)](samples/DrawIndirectGltf) |
 | **20. [TriplanarMapping](samples/TriplanarMapping)**<br>[![Triplanar mapping](examples/images/20-triplanar-mapping-0.4.0.png)](samples/TriplanarMapping) |
 | **21. [ConstantBufferRings](samples/ConstantBufferRings)**<br>[![Constant buffer rings](examples/images/21-constant-buffer-rings-0.4.0.png)](samples/ConstantBufferRings) |
+| **24. [AnimatedBlur / Smol Gaussian](samples/AnimatedBlur)** — animated independent blur radii, HDR highlights, image loading and an ImGui comparison view. |
 
 </details>

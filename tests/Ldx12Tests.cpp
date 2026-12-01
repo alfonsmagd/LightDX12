@@ -12,6 +12,7 @@ int main( int argc, char** argv )
 		TestCase{ "CPU SlotMap capacity, copy and move", TestSlotMapStorage },
 		TestCase{ "CPU SlotMap static fragmentation and reuse", TestSlotMapFragmentation },
 		TestCase{ "CPU SlotMap virtual objects", TestSlotMapVirtualObjects },
+		TestCase{ "CPU device without render passes is compatible", TestCapabilityCompatibilityRequirements },
 		TestCase{ "GPU adapter selection and fallback", TestGpuAdapterSelection },
 		TestCase{ "GPU buffer and texture upload, readback and lifetime", TestGpuResourceLifecycle },
 		TestCase{ "GPU compute UAV and CPU readback", TestGpuComputeUav },

@@ -12,3 +12,6 @@ build/
 *.tlog
 *.lastbuildstate
 ShaderPdbs/
+
+# Local tutorial notes
+/samples/Skinning/README.md

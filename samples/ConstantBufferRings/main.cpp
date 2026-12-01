@@ -59,6 +59,7 @@ namespace
 		desc.depthStencilState.StencilEnable = FALSE;
 
 		return device.CreateRenderPipeline( desc );
+
 	}
 }
 

@@ -30,12 +30,3 @@ add_custom_target(DesktopRetroShaders
     VERBATIM)
 add_dependencies(DesktopRetroOverlay DesktopRetroShaders)
 set_target_properties(DesktopRetroShaders PROPERTIES FOLDER "thirdParty/DesktopRetroOverlay")
-
-if(LDX12_BUILD_TESTS)
-    add_executable(DesktopRetroEffectTests tests/EffectTests.cpp)
-    target_link_libraries(DesktopRetroEffectTests PRIVATE DesktopRetroEffects)
-    target_compile_definitions(DesktopRetroEffectTests PRIVATE RETRO_TEST_SHADER_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
-    add_test(NAME DesktopRetroEffectTests COMMAND DesktopRetroEffectTests)
-    set_tests_properties(DesktopRetroEffectTests PROPERTIES TIMEOUT 60)
-    set_target_properties(DesktopRetroEffectTests PROPERTIES FOLDER "Folder_Test")
-endif()

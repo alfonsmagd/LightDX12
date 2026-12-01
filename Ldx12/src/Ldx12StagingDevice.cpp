@@ -274,7 +274,7 @@ namespace ldx12
 		uint8_t* dstBytes = static_cast<uint8_t*>( outData );
 		for( UINT row = 0; row < numRows; ++row )
 		{
-			std::memcpy( dstBytes + static_cast<size_t>( row ) * rowPitch,
+			std::memcpy( (dstBytes + static_cast<size_t>( row ) * rowPitch),
 				srcBytes + layout.Offset + static_cast<size_t>( row ) * layout.Footprint.RowPitch,
 				static_cast<size_t>( rowSizeInBytes ) );
 		}

@@ -8,11 +8,14 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <cwchar>
+#include <deque>
 #include <filesystem>
 #include <mutex>
+#include <string>
 
 namespace ldx12
 {
@@ -49,14 +52,358 @@ namespace ldx12
 			return properties;
 		}
 
-		bool ProbeAdapter( ID3D12Device* device )
+		constexpr const char* ourCapabilityUnavailableText = "unavailable";
+
+		struct AdapterCandidate
 		{
+			ComPtr<IDXGIAdapter1> adapter;
+			DXGI_ADAPTER_DESC1 desc = {};
+			bool preferred = false;
+		};
+
+		CapabilityInfo MakeCapability( bool supported, const char* detail )
+		{
+			CapabilityInfo capability;
+			capability.supported = supported;
+			strcpy_s( capability.detail, detail );
+
+			return capability;
+		}
+
+		CapabilityInfo MakeFeatureLevelCapability( D3D_FEATURE_LEVEL featureLevel, bool querySucceeded )
+		{
+			char detail[ 64 ] = {};
+
+			if( querySucceeded )
+			{
+				sprintf_s( detail, "%u_%u", static_cast<uint32_t>( featureLevel ) >> 12, ( static_cast<uint32_t>( featureLevel ) >> 8 ) & 0xF );
+			}
+			else
+			{
+				strcpy_s( detail, ourCapabilityUnavailableText );
+			}
+
+			return MakeCapability( querySucceeded && featureLevel >= D3D_FEATURE_LEVEL_12_0, detail );
+		}
+
+		CapabilityInfo MakeShaderModelCapability( D3D_SHADER_MODEL shaderModel, bool querySucceeded )
+		{
+			char detail[ 64 ] = {};
+
+			if( querySucceeded )
+			{
+				sprintf_s( detail, "%u.%u", static_cast<uint32_t>( shaderModel ) >> 4, static_cast<uint32_t>( shaderModel ) & 0xF );
+			}
+			else
+			{
+				strcpy_s( detail, ourCapabilityUnavailableText );
+			}
+
+			return MakeCapability( querySucceeded && shaderModel >= ourRequiredShaderModel, detail );
+		}
+
+		CapabilityInfo MakeResourceBindingTierCapability( D3D12_RESOURCE_BINDING_TIER tier, bool querySucceeded )
+		{
+			char detail[ 64 ] = {};
+
+			if( querySucceeded )
+			{
+				sprintf_s( detail, "Tier %u", static_cast<uint32_t>( tier ) );
+			}
+			else
+			{
+				strcpy_s( detail, ourCapabilityUnavailableText );
+			}
+
+			return MakeCapability( querySucceeded && tier >= D3D12_RESOURCE_BINDING_TIER_3, detail );
+		}
+
+		CapabilityInfo MakeRenderPassesCapability( D3D12_RENDER_PASS_TIER tier, bool querySucceeded )
+		{
+			char detail[ 64 ] = {};
+
+			if( querySucceeded )
+			{
+				sprintf_s( detail, "Tier %u", static_cast<uint32_t>( tier ) );
+			}
+			else
+			{
+				strcpy_s( detail, ourCapabilityUnavailableText );
+			}
+
+			return MakeCapability( querySucceeded && tier >= D3D12_RENDER_PASS_TIER_1, detail );
+		}
+
+		HRESULT CollectAdapterCandidates( IDXGIFactory6* factory, const ContextDesc& desc, std::deque<AdapterCandidate>& candidates )
+		{
+			const bool hasPreferredIndex = desc.adapterIndex != UINT32_MAX;
+			const bool hasPreferredVendor = desc.preferredAdapterVendor != LDX12_GPU_VENDOR_DEFAULT;
+			const bool useHighPerformanceOrder = desc.preferHighPerformanceAdapter && !hasPreferredIndex && !hasPreferredVendor;
+			const DXGI_GPU_PREFERENCE gpuPreference = useHighPerformanceOrder ? DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE : DXGI_GPU_PREFERENCE_UNSPECIFIED;
+
+			for( UINT adapterIndex = 0;; ++adapterIndex )
+			{
+				AdapterCandidate candidate;
+				const HRESULT result = factory->EnumAdapterByGpuPreference( adapterIndex, gpuPreference, IID_PPV_ARGS( candidate.adapter.GetAddressOf() ) );
+
+				if( result == DXGI_ERROR_NOT_FOUND )
+				{
+					return S_OK;
+				}
+
+				if( FAILED( result ) )
+				{
+					return result;
+				}
+
+				const HRESULT descResult = candidate.adapter->GetDesc1( &candidate.desc );
+				if( FAILED( descResult ) )
+				{
+					return descResult;
+				}
+
+				const bool isHardwareAdapter = ( candidate.desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE ) == 0;
+				if( !isHardwareAdapter )
+				{
+					continue;
+				}
+
+				const bool matchesIndex = adapterIndex == desc.adapterIndex;
+				const bool matchesVendor = hasPreferredVendor && candidate.desc.VendorId == desc.preferredAdapterVendor;
+
+				candidate.preferred = hasPreferredIndex ? matchesIndex : matchesVendor;
+				candidates.push_back( std::move( candidate ) );
+			}
+		}
+
+		// Queries every capability Ldx12 relies on. It only needs a device, so it
+		// serves both initialization and the standalone InitialTestReport() probe.
+		InitialTestResult EvaluateAdapterCapabilities( ID3D12Device* device, const DXGI_ADAPTER_DESC1& adapterDesc )
+		{
+			InitialTestResult result;
+			result.device = GetAdapterProperties( adapterDesc );
+
+			D3D_FEATURE_LEVEL requestedFeatureLevels[] = { D3D_FEATURE_LEVEL_12_2, D3D_FEATURE_LEVEL_12_1, D3D_FEATURE_LEVEL_12_0 };
+			const UINT requestedFeatureLevelCount = static_cast<UINT>( sizeof( requestedFeatureLevels ) / sizeof( requestedFeatureLevels[ 0 ] ) );
+
+			D3D12_FEATURE_DATA_FEATURE_LEVELS featureLevels{};
+			featureLevels.NumFeatureLevels = requestedFeatureLevelCount;
+			featureLevels.pFeatureLevelsRequested = requestedFeatureLevels;
+			featureLevels.MaxSupportedFeatureLevel = D3D_FEATURE_LEVEL_11_0;
+
+			const HRESULT featureLevelResult =
+				device->CheckFeatureSupport( D3D12_FEATURE_FEATURE_LEVELS, &featureLevels, sizeof( featureLevels ) );
+			result.featureLevel12 = MakeFeatureLevelCapability( featureLevels.MaxSupportedFeatureLevel, SUCCEEDED( featureLevelResult ) );
+
 			D3D12_FEATURE_DATA_SHADER_MODEL shaderModel{};
 			shaderModel.HighestShaderModel = ourRequiredShaderModel;
 
-			const HRESULT result = device->CheckFeatureSupport( D3D12_FEATURE_SHADER_MODEL, &shaderModel, sizeof( shaderModel ) );
+			const HRESULT shaderModelResult = device->CheckFeatureSupport( D3D12_FEATURE_SHADER_MODEL, &shaderModel, sizeof( shaderModel ) );
+			const bool shaderModelQuerySucceeded = SUCCEEDED( shaderModelResult );
+			result.shaderModel66 = MakeShaderModelCapability( shaderModel.HighestShaderModel, shaderModelQuerySucceeded );
 
-			return SUCCEEDED( result ) && shaderModel.HighestShaderModel >= ourRequiredShaderModel;
+			if( shaderModelQuerySucceeded )
+			{
+				result.device.shaderModel = shaderModel.HighestShaderModel;
+			}
+
+			D3D12_FEATURE_DATA_D3D12_OPTIONS options{};
+			const HRESULT optionsResult = device->CheckFeatureSupport( D3D12_FEATURE_D3D12_OPTIONS, &options, sizeof( options ) );
+			result.resourceBindingTier3 = MakeResourceBindingTierCapability( options.ResourceBindingTier, SUCCEEDED( optionsResult ) );
+
+			D3D12_FEATURE_DATA_D3D12_OPTIONS5 options5{};
+			const HRESULT options5Result = device->CheckFeatureSupport( D3D12_FEATURE_D3D12_OPTIONS5, &options5, sizeof( options5 ) );
+			result.renderPasses = MakeRenderPassesCapability( options5.RenderPassesTier, SUCCEEDED( options5Result ) );
+
+			// Render passes are reported for information only: desktop drivers can
+			// expose Tier 0 while Ldx12 still records render passes successfully.
+			result.compatible = IsCompatible( result );
+
+			return result;
+		}
+
+		void AppendMissingCapability( std::string& missing, const char* label, const CapabilityInfo& capability )
+		{
+			if( capability.supported )
+			{
+				return;
+			}
+
+			if( !missing.empty() )
+			{
+				missing += ", ";
+			}
+
+			missing += label;
+			missing += " (";
+			missing += capability.detail;
+			missing += ')';
+		}
+
+		std::string BuildMissingCapabilitiesText( const InitialTestResult& result )
+		{
+			std::string missing;
+
+			AppendMissingCapability( missing, "Feature level 12_0", result.featureLevel12 );
+			AppendMissingCapability( missing, "Shader Model 6.6", result.shaderModel66 );
+			AppendMissingCapability( missing, "Resource Binding Tier 3", result.resourceBindingTier3 );
+
+			return missing;
+		}
+
+		void SetReportMessage( InitialTestResult& result )
+		{
+			if( result.compatible )
+			{
+				strcpy_s( result.message, "Compatible. Bindless rendering is available." );
+				return;
+			}
+
+			std::string message = "Not compatible. Bindless rendering requires Shader Model 6.6 and Resource Binding Tier 3.";
+			const std::string missing = BuildMissingCapabilitiesText( result );
+
+			if( !missing.empty() )
+			{
+				message += " Missing: ";
+				message += missing;
+				message += '.';
+			}
+
+			strcpy_s( result.message, message.c_str() );
+		}
+
+		void AppendReportLine( std::string& report, const char* label, const CapabilityInfo& capability )
+		{
+			report += "  ";
+			report += label;
+			report += ": ";
+			report += capability.supported ? "supported" : "NOT supported";
+			report += " (";
+			report += capability.detail;
+			report += ")\n";
+		}
+
+		std::string BuildInitialTestReportText( const InitialTestResult& result )
+		{
+			std::string report = "Ldx12 initial test report\n";
+
+			if( result.device.adapterName[ 0 ] == '\0' )
+			{
+				report += "  Adapter: none\n";
+				report += "  ";
+				report += result.message;
+				report += '\n';
+
+				return report;
+			}
+
+			char memoryText[ 64 ] = {};
+			sprintf_s( memoryText, "%llu", static_cast<unsigned long long>( result.device.dedicatedVideoMemoryBytes / ( 1024ull * 1024ull ) ) );
+
+			report += "  Adapter: ";
+			report += result.device.adapterName;
+			report += '\n';
+			report += "  Dedicated video memory: ";
+			report += memoryText;
+			report += " MiB\n";
+
+			AppendReportLine( report, "Feature level 12_0", result.featureLevel12 );
+			AppendReportLine( report, "Shader Model 6.6", result.shaderModel66 );
+			AppendReportLine( report, "Resource Binding Tier 3", result.resourceBindingTier3 );
+			AppendReportLine( report, "Render passes Tier 1", result.renderPasses );
+
+			report += "  ";
+			report += result.message;
+			report += '\n';
+
+			return report;
+		}
+
+		// Standalone probe: creates a temporary DXGI factory and device, so it does
+		// not require DeviceManager or any engine initialization.
+		InitialTestResult ProbeAdapters( const ContextDesc& desc )
+		{
+			InitialTestResult result;
+
+			ComPtr<IDXGIFactory6> factory;
+			const HRESULT factoryResult = CreateDXGIFactory2( 0, IID_PPV_ARGS( factory.GetAddressOf() ) );
+
+			if( FAILED( factoryResult ) )
+			{
+				strcpy_s( result.message, "Could not create a DXGI factory." );
+				return result;
+			}
+
+			std::deque<AdapterCandidate> candidates;
+			const HRESULT enumerationResult = CollectAdapterCandidates( factory.Get(), desc, candidates );
+
+			if( FAILED( enumerationResult ) )
+			{
+				strcpy_s( result.message, "Could not enumerate DXGI adapters." );
+				return result;
+			}
+
+			if( candidates.empty() )
+			{
+				strcpy_s( result.message, "No hardware DXGI adapter was found." );
+				return result;
+			}
+
+			InitialTestResult firstEvaluation;
+			bool hasEvaluation = false;
+
+			// Preferred adapters first, then the rest, mirroring DeviceManager::InitializeDevice().
+			for( int pass = 0; pass < 2; ++pass )
+			{
+				const bool preferredPass = pass == 0;
+
+				for( const AdapterCandidate& candidate : candidates )
+				{
+					if( candidate.preferred != preferredPass )
+					{
+						continue;
+					}
+
+					ComPtr<ID3D12Device> device;
+					const HRESULT deviceResult = D3D12CreateDevice( candidate.adapter.Get(), desc.minimumFeatureLevel, IID_PPV_ARGS( device.GetAddressOf() ) );
+
+					if( FAILED( deviceResult ) )
+					{
+						continue;
+					}
+
+					const InitialTestResult evaluation = EvaluateAdapterCapabilities( device.Get(), candidate.desc );
+					if( evaluation.compatible )
+					{
+						InitialTestResult compatibleResult = evaluation;
+						SetReportMessage( compatibleResult );
+						return compatibleResult;
+					}
+
+					if( !hasEvaluation )
+					{
+						firstEvaluation = evaluation;
+						hasEvaluation = true;
+					}
+				}
+			}
+
+			if( hasEvaluation )
+			{
+				SetReportMessage( firstEvaluation );
+				return firstEvaluation;
+			}
+
+			// No device could be created at all: report the first adapter so the
+			// caller still sees which one was probed and why it failed.
+			result.device = GetAdapterProperties( candidates.front().desc );
+			result.featureLevel12 = MakeCapability( false, "device creation failed" );
+			result.shaderModel66 = MakeCapability( false, ourCapabilityUnavailableText );
+			result.resourceBindingTier3 = MakeCapability( false, ourCapabilityUnavailableText );
+			result.renderPasses = MakeCapability( false, ourCapabilityUnavailableText );
+			SetReportMessage( result );
+
+			return result;
 		}
 
 		bool ContextDescsAreCompatible( const ContextDesc& existingDesc, const ContextDesc& requestedDesc ) noexcept
@@ -238,6 +585,31 @@ namespace ldx12
 		return ::GetModuleHandleW( L"WinPixGpuCapturer.dll" ) != nullptr;
 	}
 
+	bool IsCompatible( const InitialTestResult& result ) noexcept
+	{
+		return result.featureLevel12.supported && result.shaderModel66.supported && result.resourceBindingTier3.supported;
+	}
+
+	bool InitialTestReport( std::string& report, const ContextDesc& desc )
+	{
+		const InitialTestResult result = ProbeAdapters( desc );
+		report = BuildInitialTestReportText( result );
+
+		return result.compatible;
+	}
+
+	InitialTestResult InitialTestReport( const ContextDesc& desc )
+	{
+		const InitialTestResult result = ProbeAdapters( desc );
+		const std::string report = BuildInitialTestReportText( result );
+
+		OutputDebugStringA( report.c_str() );
+		std::fputs( report.c_str(), stdout );
+		std::fflush( stdout );
+
+		return result;
+	}
+
 	void DeviceManager::Initialize()
 	{
 		if( desc_.pixSettings.enableGpuCapture )
@@ -281,90 +653,61 @@ namespace ldx12
 
 	void DeviceManager::InitializeDevice()
 	{
-		const char* failureReason = "Ldx12 found no compatible adapter. Shader Model 6.6 is required.";
-
-		auto tryCreateDevice = [ this, &failureReason ]( IDXGIAdapter1* candidate, const DXGI_ADAPTER_DESC1& adapterDesc ) -> bool
-		{
-			ComPtr<ID3D12Device> candidateDevice;
-			const HRESULT result = D3D12CreateDevice( candidate, desc_.minimumFeatureLevel, IID_PPV_ARGS( candidateDevice.GetAddressOf() ) );
-
-			if( FAILED( result ) )
-			{
-				failureReason = "Failed to create a D3D12 device on the adapter.";
-				return false;
-			}
-
-			if( !ProbeAdapter( candidateDevice.Get() ) )
-			{
-				failureReason = "The adapter does not provide Shader Model 6.6 support.";
-				return false;
-			}
-
-			adapter_ = candidate;
-			device_ = std::move( candidateDevice );
-			deviceProperties_ = GetAdapterProperties( adapterDesc );
-			deviceProperties_.shaderModel = ourRequiredShaderModel;
-			return true;
-		};
-
-		struct AdapterCandidate
-		{
-			ComPtr<IDXGIAdapter1> adapter;
-			DXGI_ADAPTER_DESC1 desc = {};
-			bool preferred = false;
-		};
-
-		const bool hasPreferredIndex = desc_.adapterIndex != UINT32_MAX;
-		const bool hasPreferredVendor = desc_.preferredAdapterVendor != LDX12_GPU_VENDOR_DEFAULT;
-		const bool useHighPerformanceOrder = desc_.preferHighPerformanceAdapter && !hasPreferredIndex && !hasPreferredVendor;
-		const DXGI_GPU_PREFERENCE gpuPreference = useHighPerformanceOrder ? DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE : DXGI_GPU_PREFERENCE_UNSPECIFIED;
-
 		std::deque<AdapterCandidate> candidates;
+		C_RESULT( CollectAdapterCandidates( factory_.Get(), desc_, candidates ), "Failed to enumerate DXGI adapters." );
 
-		for( UINT adapterIndex = 0;; ++adapterIndex )
+		std::string firstRejection;
+
+		// Try the requested index or vendor in DXGI order, then the remaining adapters.
+		for( int pass = 0; pass < 2; ++pass )
 		{
-			AdapterCandidate candidate;
-			const HRESULT result = factory_->EnumAdapterByGpuPreference( adapterIndex, gpuPreference, IID_PPV_ARGS( candidate.adapter.GetAddressOf() ) );
+			const bool preferredPass = pass == 0;
 
-			if( result == DXGI_ERROR_NOT_FOUND )
+			for( const AdapterCandidate& candidate : candidates )
 			{
-				break;
-			}
+				if( candidate.preferred != preferredPass )
+				{
+					continue;
+				}
 
-			C_RESULT( result, "Failed to enumerate DXGI adapters." );
-			C_RESULT( candidate.adapter->GetDesc1( &candidate.desc ), "Failed to read DXGI adapter properties." );
+				ComPtr<ID3D12Device> candidateDevice;
+				const HRESULT result = D3D12CreateDevice( candidate.adapter.Get(), desc_.minimumFeatureLevel, IID_PPV_ARGS( candidateDevice.GetAddressOf() ) );
 
-			const bool isHardwareAdapter = ( candidate.desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE ) == 0;
+				if( FAILED( result ) )
+				{
+					if( firstRejection.empty() )
+					{
+						firstRejection = "Failed to create a D3D12 device on the adapter.";
+					}
 
-			if( isHardwareAdapter )
-			{
-				const bool matchesIndex = adapterIndex == desc_.adapterIndex;
-				const bool matchesVendor = hasPreferredVendor && candidate.desc.VendorId == desc_.preferredAdapterVendor;
+					continue;
+				}
 
-				candidate.preferred = hasPreferredIndex ? matchesIndex : matchesVendor;
-				candidates.push_back( std::move( candidate ) );
-			}
-		}
+				InitialTestResult evaluation = EvaluateAdapterCapabilities( candidateDevice.Get(), candidate.desc );
+				if( !evaluation.compatible )
+				{
+					if( firstRejection.empty() )
+					{
+						SetReportMessage( evaluation );
+						firstRejection = evaluation.message;
+					}
 
-		// Try the requested index or vendor in DXGI order.
-		for( const AdapterCandidate& candidate : candidates )
-		{
-			if( candidate.preferred && tryCreateDevice( candidate.adapter.Get(), candidate.desc ) )
-			{
+					continue;
+				}
+
+				adapter_ = candidate.adapter;
+				device_ = std::move( candidateDevice );
+				deviceProperties_ = evaluation.device;
 				return;
 			}
 		}
 
-		// Fall back to the remaining adapters in the same order.
-		for( const AdapterCandidate& candidate : candidates )
+		if( firstRejection.empty() )
 		{
-			if( !candidate.preferred && tryCreateDevice( candidate.adapter.Get(), candidate.desc ) )
-			{
-				return;
-			}
+			firstRejection = "Ldx12 found no compatible adapter. Shader Model 6.6 and Resource Binding Tier 3 are required.";
 		}
 
-		throw std::runtime_error( failureReason );
+		throw std::runtime_error( firstRejection );
 	}
 
 	void DeviceManager::InitializeCommandQueues()

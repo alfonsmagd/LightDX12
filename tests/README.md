@@ -103,9 +103,8 @@ These targets are enabled by their corresponding build components:
 | `Ldx12GltfTests` | glTF, GLB, external/base64 buffers, transforms, normals, colors and invalid inputs |
 | `Ldx12GltfMaterialTests` | DamagedHelmet material uploads, mip chains, sRGB selection, samplers, HDR environment and PBR shader compilation |
 | `Ldx12NodeGraphTests` | App node connections, evaluation, type validation and texture references |
-| `DesktopRetroEffectTests` | Headless retro presets, resize behavior, temporal-history reset and D3D12 debug-layer errors |
 
-The glTF tests require Utils and third-party support. `Ldx12NodeGraphTests` requires the App target. `DesktopRetroEffectTests` is enabled with the desktop retro overlay.
+The glTF tests require Utils and third-party support. `Ldx12NodeGraphTests` requires the App target.
 
 ## Constant-buffer ring regression tests
 

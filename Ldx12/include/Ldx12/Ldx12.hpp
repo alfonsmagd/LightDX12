@@ -389,6 +389,43 @@ namespace ldx12
 		uint32_t adapterIndex = LDX12_PREFERRED_GPU_INDEX;
 	};
 
+	struct CapabilityInfo
+	{
+		bool supported = false;
+		// Short readable status, for example "12_1", "6.6+" or "Tier 3".
+		char detail[ 64 ] = {};
+	};
+
+	// Result of probing the adapter that DeviceManager would select. It can be
+	// queried before creating a device, so an application can show a clear
+	// diagnostic instead of failing during initialization.
+	struct InitialTestResult
+	{
+		bool compatible = false;
+		DeviceProperties device = {};
+		CapabilityInfo featureLevel12 = {};
+		CapabilityInfo shaderModel66 = {};
+		CapabilityInfo resourceBindingTier3 = {};
+		CapabilityInfo renderPasses = {};
+		// Human-readable summary. Empty only when no adapter could be created.
+		char message[ 512 ] = {};
+	};
+
+	// Probes the adapter Ldx12 would select and prints the report to the
+	// debugger output and stdout. It does not create a DeviceManager.
+	InitialTestResult InitialTestReport( const ContextDesc& desc = ContextDesc{} );
+
+	// Fills a human-readable report and returns whether the adapter meets every
+	// requirement. Use this overload when the report must be displayed by the
+	// application instead of the default output.
+	bool InitialTestReport( std::string& report, const ContextDesc& desc = ContextDesc{} );
+
+	// Returns true when the probed capabilities satisfy Ldx12's hard
+	// requirements: feature level 12_0, Shader Model 6.6 and Resource Binding
+	// Tier 3. Render passes are informational because the runtime emulates them
+	// when the driver reports Tier 0.
+	[[nodiscard]] bool IsCompatible( const InitialTestResult& result ) noexcept;
+
 	struct SwapchainDesc
 	{
 		NativeWindowHandle window = {};

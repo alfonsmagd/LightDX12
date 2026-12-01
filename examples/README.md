@@ -1,5 +1,11 @@
 # Ldx12 examples
 
+## 0. Compatibility
+
+Run `00_Compatibility` to see which GPU Ldx12 selects and whether it supports feature level 12_0, Shader Model 6.6 and Resource Binding Tier 3. If the GPU meets those requirements, the sample initializes Ldx12 without a swapchain. The dialog tells you whether you can continue with the samples and reports any initialization error.
+
+[View source](../samples/Compatibility)
+
 ## 1. Triangle
 
 Minimal graphics pipeline, runtime HLSL compilation and presentation of a color-interpolated triangle.
@@ -119,3 +125,9 @@ A rotating red cube and an orbiting point-light sphere use CB0 for per-object da
 ![21. Constant buffer rings](images/21-constant-buffer-rings-0.4.0.png)
 
 [View source](../samples/ConstantBufferRings)
+
+## 24. Animated Blur / Smol Gaussian
+
+An ImGui playground for animated blur radii, independent X/Y filtering, HDR highlights and image loading, based on Aras Pranckevicius' Smol Gaussian algorithm.
+
+[View source and controls](../samples/AnimatedBlur)
