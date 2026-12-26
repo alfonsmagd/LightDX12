@@ -516,10 +516,7 @@ namespace ldx12
 
 	void CommandBuffer::CmdBeginRendering( const RenderPass& renderPass, const Framebuffer& framebuffer )
 	{
-		if( isRendering_ )
-		{
-			throw std::runtime_error( "Nested render passes are not supported." );
-		}
+		assert( !isRendering_ && "Nested render passes are not supported." );
 
 		std::array<D3D12_RENDER_PASS_RENDER_TARGET_DESC, ourMaxColorAttachments> renderTargetDescs{};
 		std::array<DXGI_FORMAT, ourMaxColorAttachments> framebufferColorFormats{};
@@ -540,13 +537,11 @@ namespace ldx12
 			{
 				throw std::runtime_error( "Color attachment does not have an RTV." );
 			}
+			assert( ( framebufferSampleCount == 0 || framebufferSampleCount == colorTexture.desc_.SampleDesc.Count ) &&
+				"All framebuffer attachments must use the same sample count." );
 			if( framebufferSampleCount == 0 )
 			{
 				framebufferSampleCount = colorTexture.desc_.SampleDesc.Count;
-			}
-			else if( framebufferSampleCount != colorTexture.desc_.SampleDesc.Count )
-			{
-				throw std::runtime_error( "All framebuffer attachments must use the same sample count." );
 			}
 
 			TransitionTexture( framebuffer.color[ index ].texture, colorTexture, D3D12_RESOURCE_STATE_RENDER_TARGET );
@@ -573,17 +568,12 @@ namespace ldx12
 		if( framebuffer.depthStencil.texture.Valid() )
 		{
 			TextureResource& depthTexture = manager_->GetTextureResource( framebuffer.depthStencil.texture );
-			if( depthTexture.dsvHandle_.ptr == 0 )
-			{
-				throw std::runtime_error( "Depth attachment does not have a DSV." );
-			}
+			assert( depthTexture.dsvHandle_.ptr != 0 && "Depth attachment does not have a DSV." );
+			assert( ( framebufferSampleCount == 0 || framebufferSampleCount == depthTexture.desc_.SampleDesc.Count ) &&
+				"All framebuffer attachments must use the same sample count." );
 			if( framebufferSampleCount == 0 )
 			{
 				framebufferSampleCount = depthTexture.desc_.SampleDesc.Count;
-			}
-			else if( framebufferSampleCount != depthTexture.desc_.SampleDesc.Count )
-			{
-				throw std::runtime_error( "All framebuffer attachments must use the same sample count." );
 			}
 
 			TransitionTexture( framebuffer.depthStencil.texture, depthTexture, D3D12_RESOURCE_STATE_DEPTH_WRITE );
@@ -625,17 +615,78 @@ namespace ldx12
 			}
 		}
 
-		if( viewportTexture == nullptr )
-		{
-			throw std::runtime_error( "Framebuffer does not contain any attachments." );
-		}
+		assert( viewportTexture != nullptr && "Framebuffer does not contain any attachments." );
 
 		framebufferColorFormats_ = framebufferColorFormats;
 
-		wrapper_->commandList_->BeginRenderPass( numRenderTargets,
-			numRenderTargets > 0 ? renderTargetDescs.data() : nullptr,
-			depthStencilDescPtr,
-			D3D12_RENDER_PASS_FLAG_NONE );
+		if( manager_->nativeRenderPassesSupported_ )
+		{
+			wrapper_->commandList_->BeginRenderPass( numRenderTargets,
+				numRenderTargets > 0 ? renderTargetDescs.data() : nullptr,
+				depthStencilDescPtr,
+				D3D12_RENDER_PASS_FLAG_NONE );
+		}
+		else
+		{
+			std::array<D3D12_CPU_DESCRIPTOR_HANDLE, ourMaxColorAttachments> renderTargetHandles{};
+			for( uint32_t index = 0; index < numRenderTargets; ++index )
+			{
+				renderTargetHandles[ index ] = renderTargetDescs[ index ].cpuDescriptor;
+			}
+
+			wrapper_->commandList_->OMSetRenderTargets( numRenderTargets,
+				numRenderTargets > 0 ? renderTargetHandles.data() : nullptr,
+				FALSE,
+				depthStencilDescPtr != nullptr ? &depthStencilDesc.cpuDescriptor : nullptr );
+
+			// Initialize discarded attachments without affecting preserved aspects.
+			const float discardColor[ 4 ] = {};
+
+			for( uint32_t index = 0; index < numRenderTargets; ++index )
+			{
+				const D3D12_RENDER_PASS_BEGINNING_ACCESS& access = renderTargetDescs[ index ].BeginningAccess;
+
+				if( access.Type == D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_CLEAR )
+				{
+					wrapper_->commandList_->ClearRenderTargetView(
+						renderTargetHandles[ index ], access.Clear.ClearValue.Color, 0, nullptr );
+				}
+				else if( access.Type == D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_DISCARD )
+				{
+					wrapper_->commandList_->ClearRenderTargetView( renderTargetHandles[ index ], discardColor, 0, nullptr );
+				}
+			}
+
+			if( depthStencilDescPtr != nullptr )
+			{
+				D3D12_CLEAR_FLAGS clearFlags = static_cast<D3D12_CLEAR_FLAGS>( 0 );
+				const D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE depthAccess = depthStencilDesc.DepthBeginningAccess.Type;
+				const D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE stencilAccess = depthStencilDesc.StencilBeginningAccess.Type;
+				const float clearDepth = depthAccess == D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_DISCARD ? 1.0f : renderPass.depthStencil.clearDepth;
+				const uint8_t clearStencil = stencilAccess == D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_DISCARD ? 0 : renderPass.depthStencil.clearStencil;
+
+				if( depthAccess == D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_CLEAR ||
+					depthAccess == D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_DISCARD )
+				{
+					clearFlags |= D3D12_CLEAR_FLAG_DEPTH;
+				}
+				if( stencilAccess == D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_CLEAR ||
+					stencilAccess == D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_DISCARD )
+				{
+					clearFlags |= D3D12_CLEAR_FLAG_STENCIL;
+				}
+
+				if( clearFlags != 0 )
+				{
+					wrapper_->commandList_->ClearDepthStencilView( depthStencilDesc.cpuDescriptor,
+						clearFlags,
+						clearDepth,
+						clearStencil,
+						0,
+						nullptr );
+				}
+			}
+		}
 
 		CmdSetViewport( 0.0f, 0.0f, static_cast<float>( viewportTexture->width_ ), static_cast<float>( viewportTexture->height_ ) );
 		CmdSetScissor( 0, 0, static_cast<int32_t>( viewportTexture->width_ ), static_cast<int32_t>( viewportTexture->height_ ) );
@@ -649,7 +700,11 @@ namespace ldx12
 			return;
 		}
 
-		wrapper_->commandList_->EndRenderPass();
+		if( manager_->nativeRenderPassesSupported_ )
+		{
+			wrapper_->commandList_->EndRenderPass();
+		}
+
 		isRendering_ = false;
 		framebufferColorFormats_ = {};
 	}
@@ -812,6 +867,11 @@ namespace ldx12
 
 		wrapper_->commandList_->SetGraphicsRoot32BitConstants( 0, valueCount, data, offset32BitValues );
 		wrapper_->commandList_->SetComputeRoot32BitConstants( 0, valueCount, data, offset32BitValues );
+	}
+
+	void CommandBuffer::SetConstantBuffer( const void* data, uint32_t sizeBytes, uint32_t ringIndex )
+	{
+		manager_->GetRenderDevice()->SetConstantBuffer( *this, data, sizeBytes, ringIndex );
 	}
 
 	void CommandBuffer::CmdPushDebugGroupLabel( const char* label, uint32_t color )

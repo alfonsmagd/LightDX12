@@ -98,7 +98,8 @@ The root signature uses all 64 DWORDs: 62 application constants at `b0`, the exi
 
 ### Migrating to 0.5.0
 
-- Replace `commands.SetConstantBuffer(data, ringIndex)` with `device.SetConstantBuffer(commands, data, ringIndex)`. The overload taking a data pointer and byte size also belongs to `RenderDevice`.
+- Both `CommandBuffer::SetConstantBuffer` overloads forward to `RenderDevice` in 0.5.0 and emit a deprecation warning. They are scheduled for removal in a future release.
+- Replace `commands.SetConstantBuffer(data, ringIndex)` with `device.SetConstantBuffer(commands, data, ringIndex)`. For raw bytes, use `device.SetConstantBuffer(commands, data, sizeBytes, ringIndex)`.
 
 ### Migrating to 0.4.0
 
@@ -109,11 +110,13 @@ The root signature uses all 64 DWORDs: 62 application constants at `b0`, the exi
 - Buffer-descriptor preconditions use assertions; callers must satisfy them in Release builds as well. Resource creation and capacity failures retain their runtime errors.
 - Software adapters, including WARP, are unsupported. Initialization requires a compatible hardware adapter.
 
-Initialization requires a D3D12 device supporting Shader Model 6.6. `ContextDesc::minimumFeatureLevel` is passed directly to device creation and defaults to 12.0. No additional feature-level or resource-binding-tier queries are performed during adapter selection.
+Initialization requires a D3D12 device supporting feature level 12_0, Shader Model 6.6 and Resource Binding Tier 3. `ContextDesc::minimumFeatureLevel` is passed directly to device creation and defaults to `D3D_FEATURE_LEVEL_12_0`.
 
 ### GPU selection and capability checks
 
-Use `DeviceManager::Initialize(contextDesc)` to select and create a compatible device, then `GetDeviceProperties()` to inspect its name, LUID, memory and Shader Model. There is no separate public adapter-probing API.
+Use `InitialTestReport(contextDesc)` to check GPU compatibility before initializing Ldx12. It creates a temporary D3D12 device for each candidate as needed, prints the report to stdout and debugger output, and returns an `InitialTestResult` with adapter details and capability flags. The `InitialTestReport(report, contextDesc)` overload fills a `std::string` and returns the compatibility result for applications that display their own report.
+
+Use `DeviceManager::Initialize(contextDesc)` to select and create a compatible device, then `GetDeviceProperties()` to inspect its name, LUID, memory and Shader Model.
 
 ```cpp
 ContextDesc contextDesc{};
@@ -138,13 +141,13 @@ To choose a specific GPU when several are installed, set `LDX12_PREFERRED_GPU_IN
 
 `ContextDesc::preferredAdapterVendor` and `ContextDesc::adapterIndex` use these defines as defaults and can also be assigned at runtime. With no vendor or index preference, the existing `preferHighPerformanceAdapter` setting controls whether automatic selection follows DXGI's high-performance order (default) or `EnumAdapters1` order.
 
-Every candidate must support SM 6.6 before engine resources are created. If none passes, initialization throws `std::runtime_error` with the last rejection reason, or a generic SM 6.6 requirement message when no candidate was found. Indices may change after hardware changes, so enumerate again instead of persisting them across runs. `GetDeviceProperties().adapterLuid` identifies the selected adapter in the current Windows session.
+The standalone probe and device initialization use the same adapter selection order and capability evaluation. If every candidate fails, initialization throws `std::runtime_error` with the first recorded rejection reason or a generic compatibility message when no candidate was found. Indices may change after hardware changes, so enumerate again instead of persisting them across runs. `GetDeviceProperties().adapterLuid` identifies the selected adapter in the current Windows session.
 
 Software adapters are always excluded, including when explicitly selected by index. WARP is not supported. If no compatible hardware adapter is available, initialization throws.
 
-`InitializeDevice()` explicitly creates the candidate device and retains it when SM 6.6 is supported. `ProbeAdapter(ID3D12Device*)` only queries support on an existing device. `GetAdapterProperties()` copies adapter metadata from the descriptor already read by the caller.
+`IsCompatible(result)` evaluates the three required capabilities. `RenderDevice::BindlessSupported()` can also query Resource Binding Tier 3 on the initialized device.
 
-The probe makes one [Shader Model capability query](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ns-d3d12-d3d12_feature_data_shader_model) for 6.6. A failed query or a returned version below 6.6 rejects the candidate. `RenderDevice::BindlessSupported()` queries resource binding support only when explicitly called.
+Render-pass capability is informational for adapter compatibility. With Tier 1 or higher, `CmdBeginRendering()` and `CmdEndRendering()` record native D3D12 render-pass commands. On Tier 0 devices, or when the tier query fails, Ldx12 uses `OMSetRenderTargets()` and explicit color, depth and stencil clears. The same `RenderPass` and `Framebuffer` API applies on both paths. `DontCare` leaves attachment contents unspecified at the corresponding beginning or end of the pass.
 
 - Swapchains use Win32 `HWND`.
 - Compute and graphics use the graphics queue; there is no dedicated compute queue.
@@ -152,7 +155,7 @@ The probe makes one [Shader Model capability query](https://learn.microsoft.com/
 - Ray tracing, mesh shaders and amplification shaders are not provided.
 - Texture data can be supplied at creation; the public API does not yet expose runtime CPU texture updates.
 
-For native interoperability, include `Ldx12Native.hpp` and use `GetNative()`. Returned native pointers are borrowed.
+For native interoperability, include `Ldx12Native.hpp` and use `GetNative()`. Returned native pointers are borrowed. `device.GetNative().GetCommandList(commands)` exposes the D3D12 command list of an acquired `CommandBuffer`. Applications can bind their render targets through that list and record draws with `commands.CmdDraw()` or `commands.CmdDrawIndexed()`. The caller is responsible for setting the appropriate graphics state and maintaining resource states consistent with Ldx12's tracking.
 
 ## glTF examples
 

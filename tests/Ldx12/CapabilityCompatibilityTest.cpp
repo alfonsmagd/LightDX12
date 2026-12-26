@@ -21,8 +21,7 @@ namespace ldx12::tests
 		const InitialTestResult emptyResult;
 		Require( !IsCompatible( emptyResult ), "An empty capability result must not be compatible." );
 
-		// Desktop drivers can report RenderPassesTier 0 while render passes still
-		// work through runtime emulation, so this case must remain compatible.
+		// Ldx12 provides a fallback for devices without native render passes.
 		const InitialTestResult withoutRenderPasses = MakeCompatibleCapabilities();
 		Require( IsCompatible( withoutRenderPasses ), "A device without native render passes must remain compatible." );
 

@@ -7,11 +7,24 @@ This file lists the main user-visible changes in each Ldx12 version.
 ### Added
 
 - Added `CommandBuffer::CmdUavBarrier(TextureHandle)` to order dependent UAV accesses without changing the texture state.
+- Added `InitialTestReport()` to check GPU compatibility before initialization. Adapter selection now requires feature level 12_0, Shader Model 6.6 and Resource Binding Tier 3. The report identifies the render-pass implementation selected for a compatible device.
 - Added `24_AnimatedBlur`, an ImGui Smol Gaussian example with independent animated radii, HDR patterns, image loading and a draggable original/blur comparison.
+- Added `26_NeuralTexture`, which trains a network on a generated RGB image and displays the reconstruction and per-pixel error. An optional LinAlg path compares GPU inference times.
+
+### Deprecated
+
+- Both `CommandBuffer::SetConstantBuffer` overloads still forward to `RenderDevice` in 0.5.0. Calls emit a compiler warning with the replacement and will be removed in a future release.
+
+### Changed
+
+- Simplified batch barrier preparation to avoid nested searches and large stack arrays.
+- Nested render passes, missing depth-stencil views, mismatched sample counts and empty framebuffers now trigger debug assertions.
 
 ### Fixed
 
-- Simplified resource barriers and constant-buffer handling: `SetConstantBuffer` now belongs to `RenderDevice`, batch state preparation avoids nested searches and large stack arrays, and discarded recordings reclaim their ring allocations.
+- Discarding a command buffer now reclaims its constant-buffer ring allocations.
+- Devices reporting Render Passes Tier 0 or a failed tier query now use explicit attachment binding and color, depth and stencil clears. `LoadOp::Load` preserves existing contents.
+- Allowed `CmdDraw()` and `CmdDrawIndexed()` after render targets are bound through the native command list.
 
 ## 0.4.0 - 2026-10-24
 

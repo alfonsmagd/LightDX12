@@ -3,6 +3,8 @@
 #include <cstdint>
 #include <type_traits>
 
+#define LDX12_DEPRECATED( version, message ) [[deprecated( "Deprecated since Ldx12 " version ". " message " This API will be removed in a future release." )]]
+
 #define LDX12_GPU_VENDOR_DEFAULT 0u
 #define LDX12_GPU_VENDOR_NVIDIA 0x10DEu
 #define LDX12_GPU_VENDOR_AMD 0x1002u

@@ -237,7 +237,7 @@ namespace ldx12
 		D3D12_DEPTH_STENCIL_DESC depthStencilState = {};
 		D3D12_PRIMITIVE_TOPOLOGY_TYPE primitiveType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
 		D3D_PRIMITIVE_TOPOLOGY topology = D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
-		[[deprecated( "Use color[0].format." )]]
+		LDX12_DEPRECATED( "0.3.0", "Use color[0].format." )
 		DXGI_FORMAT colorFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
 		DXGI_FORMAT depthFormat = DXGI_FORMAT_UNKNOWN;
 		uint32_t sampleCount = 1;
@@ -422,8 +422,7 @@ namespace ldx12
 
 	// Returns true when the probed capabilities satisfy Ldx12's hard
 	// requirements: feature level 12_0, Shader Model 6.6 and Resource Binding
-	// Tier 3. Render passes are informational because the runtime emulates them
-	// when the driver reports Tier 0.
+	// Tier 3. Native render passes are optional; Ldx12 provides a fallback.
 	[[nodiscard]] bool IsCompatible( const InitialTestResult& result ) noexcept;
 
 	struct SwapchainDesc
@@ -632,6 +631,13 @@ namespace ldx12
 			static_assert( sizeof( T ) <= ourMaxPushConstant32BitValues * sizeof( uint32_t ), "Push constants cannot exceed 62 32-bit values (248 bytes)." );
 			CmdPushConstants( &data, static_cast<uint32_t>( sizeof( data ) ) );
 		}
+
+		LDX12_DEPRECATED( "0.5.0", "Use device.SetConstantBuffer(commands, data, sizeBytes, ringIndex)." )
+		void SetConstantBuffer( const void* data, uint32_t sizeBytes, uint32_t ringIndex = 0 );
+
+		template<typename T>
+		LDX12_DEPRECATED( "0.5.0", "Use device.SetConstantBuffer(commands, data, ringIndex)." )
+		void SetConstantBuffer( const T& data, uint32_t ringIndex = 0 );
 
 		void CmdPushDebugGroupLabel( const char* label, uint32_t color );
 		void CmdPopDebugGroupLabel();
@@ -990,6 +996,7 @@ namespace ldx12
 
 		ContextDesc desc_;
 		DeviceProperties deviceProperties_;
+		bool nativeRenderPassesSupported_ = false;
 		ComPtr<IDXGIFactory6> factory_;
 		ComPtr<IDXGIAdapter1> adapter_;
 		ComPtr<ID3D12Device> device_;
@@ -1023,6 +1030,12 @@ namespace ldx12
 		SwapchainHandle primarySwapchain_ = {};
 		RenderDevice renderDevice_;
 	};
+
+	template<typename T>
+	void CommandBuffer::SetConstantBuffer( const T& data, uint32_t ringIndex )
+	{
+		manager_->GetRenderDevice()->SetConstantBuffer( *this, data, ringIndex );
+	}
 }
 
 #define LDX12_DETAIL_CONCAT_INNER( a, b ) a##b

@@ -215,8 +215,7 @@ namespace ldx12
 			const HRESULT options5Result = device->CheckFeatureSupport( D3D12_FEATURE_D3D12_OPTIONS5, &options5, sizeof( options5 ) );
 			result.renderPasses = MakeRenderPassesCapability( options5.RenderPassesTier, SUCCEEDED( options5Result ) );
 
-			// Render passes are reported for information only: desktop drivers can
-			// expose Tier 0 while Ldx12 still records render passes successfully.
+			// Render pass support is informational; Tier 0 uses the fallback path.
 			result.compatible = IsCompatible( result );
 
 			return result;
@@ -310,7 +309,12 @@ namespace ldx12
 			AppendReportLine( report, "Feature level 12_0", result.featureLevel12 );
 			AppendReportLine( report, "Shader Model 6.6", result.shaderModel66 );
 			AppendReportLine( report, "Resource Binding Tier 3", result.resourceBindingTier3 );
-			AppendReportLine( report, "Render passes Tier 1", result.renderPasses );
+			AppendReportLine( report, "Native render passes (Tier 1+)", result.renderPasses );
+
+			if( result.compatible )
+			{
+				report += result.renderPasses.supported ? "  Render pass path: native\n" : "  Render pass path: fallback\n";
+			}
 
 			report += "  ";
 			report += result.message;
@@ -698,6 +702,7 @@ namespace ldx12
 				adapter_ = candidate.adapter;
 				device_ = std::move( candidateDevice );
 				deviceProperties_ = evaluation.device;
+				nativeRenderPassesSupported_ = evaluation.renderPasses.supported;
 				return;
 			}
 		}

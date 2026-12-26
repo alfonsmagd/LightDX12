@@ -93,6 +93,29 @@ namespace ldx12::tests
 
 		Require( pixels == expectedBlue, "Reordered recordings did not use the latest resource state across the empty recording." );
 
+		targetDesc.debugName = "Second batched render target";
+		const TextureHandle secondTarget = device.CreateTexture( targetDesc );
+
+		// Bind RTVs in reverse allocation order to exercise separate descriptor handles.
+		framebuffer.color[ 0 ].texture = secondTarget;
+		framebuffer.color[ 1 ].texture = target;
+		renderPass.color[ 0 ].loadOp = LoadOp::Clear;
+		renderPass.color[ 0 ].clearColor = { 1.0f, 0.0f, 0.0f, 1.0f };
+		renderPass.color[ 1 ].loadOp = LoadOp::Load;
+
+		CommandBuffer& preservePass = device.AcquireCommandBuffer();
+		preservePass.CmdBeginRendering( renderPass, framebuffer );
+		preservePass.CmdEndRendering();
+		const SubmitHandle preserveSubmission = device.Submit( preservePass );
+		device.Wait( preserveSubmission );
+
+		device.DownloadTexture2D( target, pixels.data(), 2u * sizeof( uint32_t ), sizeof( pixels ) );
+		Require( pixels == expectedBlue, "LoadOp::Load did not preserve the first target's blue pixels." );
+		device.DownloadTexture2D( secondTarget, pixels.data(), 2u * sizeof( uint32_t ), sizeof( pixels ) );
+		const std::array<uint32_t, 4> expectedRed = { 0xff0000ffu, 0xff0000ffu, 0xff0000ffu, 0xff0000ffu };
+		Require( pixels == expectedRed, "LoadOp::Clear did not clear the second target to red." );
+
+		device.Destroy( secondTarget );
 		device.Destroy( target );
 		device.Destroy( uavTexture );
 		device.WaitIdle();
