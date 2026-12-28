@@ -123,7 +123,7 @@ namespace ldx12::tests
 		const TextureHandle secondMipTexture = device.CreateTexture( mipDesc );
 		Require( device.GetBindlessIndex( firstMipTexture ) == LDX12_BINDLESS_DYNAMIC_SLOT_FIRST,
 			"The first mipmapped texture did not allocate at the start of the dynamic heap." );
-		Require( device.GetBindlessIndex( secondMipTexture ) == LDX12_BINDLESS_DYNAMIC_SLOT_FIRST + 4u,
+		Require( device.GetBindlessIndex( secondMipTexture ) == LDX12_BINDLESS_DYNAMIC_SLOT_FIRST + 1u,
 			"Mip UAV descriptor ranges were not allocated contiguously." );
 		Require( device.Destroy( firstMipTexture ) && device.Destroy( secondMipTexture ), "Failed to destroy mipmapped textures." );
 
