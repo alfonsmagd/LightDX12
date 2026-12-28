@@ -135,6 +135,21 @@ namespace ldx12::tests
 		Require( device.GetBindlessIndex( recycledMipTexture ) == LDX12_BINDLESS_DYNAMIC_SLOT_FIRST, "Released mip UAV descriptor ranges were not coalesced." );
 		Require( device.Destroy( recycledMipTexture ), "Failed to destroy the recycled mipmapped texture." );
 
+		// Repeated uploads must reuse the descriptor range after the GPU finishes.
+		for( uint32_t iteration = 0; iteration < 16; ++iteration )
+		{
+			device.WaitIdle();
+
+			const TextureHandle texture = device.CreateTexture( mipDesc );
+			Require( texture.Valid(), "Failed to create a mipmapped texture during repeated recycling." );
+			Require( device.GetBindlessIndex( texture ) == LDX12_BINDLESS_DYNAMIC_SLOT_FIRST,
+				"Mipmapped texture descriptors were not reused after GPU completion." );
+
+			Require( device.Destroy( texture ), "Failed to destroy a mipmapped texture during repeated recycling." );
+		}
+
+		device.WaitIdle();
+
 		TextureDesc renderTargetDesc{};
 		renderTargetDesc.debugName = "Ldx12Tests recycled RTV";
 		renderTargetDesc.width = 8;
