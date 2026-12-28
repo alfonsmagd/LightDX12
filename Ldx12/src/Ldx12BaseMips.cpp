@@ -119,8 +119,19 @@ namespace ldx12
 		}
 
 		const SubmitHandle handle = queue.immediateCommands_->Submit( wrapper );
+		const uint32_t uavIndex = texture.baseMipsUavBaseIndex_;
+		const uint32_t uavCount = texture.baseMipsUavCount_;
+
+		manager_.AddDeferredRelease( handle,
+			[ this, uavIndex, uavCount ]()
+			{
+				manager_.FreeBindlessDescriptorRange( uavIndex, uavCount );
+			} );
+
+		texture.baseMipsUavBaseIndex_ = UINT32_MAX;
+		texture.baseMipsUavCount_ = 0;
+
 		manager_.ProcessDeferredReleases();
-		queue.immediateCommands_->Wait( handle );
 	}
 
 	void BaseMips::TransitionSubresource( ID3D12GraphicsCommandList* commandList,
