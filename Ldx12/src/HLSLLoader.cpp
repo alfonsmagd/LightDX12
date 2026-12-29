@@ -1,9 +1,10 @@
 #include "Ldx12/HLSLLoader.hpp"
+#include "Ldx12ShaderCompiler.hpp"
 
 #include <fstream>
 #include <mutex>
 #include <stdexcept>
-#include <unordered_map>
+#include <unordered_set>
 
 namespace ldx12
 {
@@ -12,7 +13,7 @@ namespace ldx12
 		struct HlslLoaderState
 		{
 			std::filesystem::path rootDirectory = std::filesystem::current_path();
-			std::unordered_map<std::filesystem::path, std::string> cache;
+			std::unordered_set<std::string> sources;
 			std::mutex mutex;
 		};
 
@@ -88,20 +89,17 @@ namespace ldx12
 		std::lock_guard lock( state.mutex );
 		const std::filesystem::path resolvedPath = ResolvePathUnlocked( state, shaderPath );
 
-		std::unordered_map<std::filesystem::path, std::string>::iterator it = state.cache.find( resolvedPath );
-		if( it == state.cache.end() )
-		{
-			it = state.cache.emplace( resolvedPath, ReadTextFile( resolvedPath ) ).first;
-		}
+		// Keep earlier pointers valid when a file is edited or shared by several stages.
+		const auto source = state.sources.emplace( ReadTextFile( resolvedPath ) ).first;
 
-		return it->second.c_str();
+		return source->c_str();
 	}
 
 	ShaderStageSource HLSLLoader::LoadStage( const std::filesystem::path& shaderPath, const char* profile, const char* entryPoint )
 	{
 		const std::filesystem::path resolvedPath = ResolvePath( shaderPath );
 		ShaderStageSource stage{};
-		stage.source = LoadSource( shaderPath );
+		stage.source = LoadSource( resolvedPath );
 		stage.entryPoint = entryPoint;
 		stage.profile = profile;
 		stage.sourceName = resolvedPath.string();
@@ -114,6 +112,7 @@ namespace ldx12
 	{
 		HlslLoaderState& state = GetState();
 		std::lock_guard lock( state.mutex );
-		state.cache.clear();
+		state.sources.clear();
+		ClearCompiledShaderCache();
 	}
 }

@@ -6,7 +6,7 @@
 #include "Ldx12CommandBatch.hpp"
 #include "Ldx12CommandBuffer.hpp"
 #include "Ldx12ImmediateCommands.hpp"
-#include "Ldx12ShaderCompiler.hpp"
+#include "Ldx12WatchedPipeline.hpp"
 #include "Ldx12StagingDevice.hpp"
 #include "Ldx12Swapchain.hpp"
 
@@ -515,7 +515,8 @@ namespace ldx12
 	{
 		if( this != &other )
 		{
-			pipelineState_ = std::move( other.pipelineState_ );
+			watched_ = std::move( other.watched_ );
+			pipelineState_ = std::exchange( other.pipelineState_, PipelineObject{} );
 			topology_ = other.topology_;
 			colorFormats_ = other.colorFormats_;
 			other.topology_ = D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
@@ -526,7 +527,7 @@ namespace ldx12
 
 	bool RenderPipelineState::Valid() const noexcept
 	{
-		return pipelineState_ != nullptr;
+		return pipelineState_.Get() != nullptr;
 	}
 
 	ComputePipelineState::ComputePipelineState( ComputePipelineState&& other ) noexcept
@@ -538,14 +539,15 @@ namespace ldx12
 	{
 		if( this != &other )
 		{
-			pipelineState_ = std::move( other.pipelineState_ );
+			watched_ = std::move( other.watched_ );
+			pipelineState_ = std::exchange( other.pipelineState_, PipelineObject{} );
 		}
 		return *this;
 	}
 
 	bool ComputePipelineState::Valid() const noexcept
 	{
-		return pipelineState_ != nullptr;
+		return pipelineState_.Get() != nullptr;
 	}
 
 	RenderDevice::RenderDevice( DeviceManager& manager ) noexcept : manager_( &manager )
@@ -557,6 +559,7 @@ namespace ldx12
 		DeviceManager& manager = *manager_;
 		DeviceManager::QueueContext& graphicsQueue = manager.GetGraphicsQueueContext();
 		manager.ProcessDeferredReleases();
+
 		return graphicsQueue.immediateCommands_->AcquireCommandBuffer( manager );
 	}
 
@@ -642,6 +645,14 @@ namespace ldx12
 
 	RenderPipelineState RenderDevice::CreateRenderPipeline( const RenderPipelineDesc& desc )
 	{
+		if( !desc.shaderDirectory.empty() )
+		{
+			RenderPipelineState watched;
+			watched.watched_ = std::make_shared<WatchedPipeline<RenderPipelineDesc, RenderPipelineState>>( desc );
+			watched.watched_->Start( *this, watched );
+			return watched;
+		}
+
 		if( desc.vertexShader.source == nullptr || desc.fragmentShader.source == nullptr )
 		{
 			throw std::runtime_error( "RenderPipelineDesc requires valid vertex and fragment shader source." );
@@ -651,13 +662,26 @@ namespace ldx12
 			throw std::invalid_argument( "RenderPipelineDesc::sampleCount must be a non-zero power of two." );
 		}
 
+		 
 		const CompiledShader vertexShader = CompileShader( desc.vertexShader, "vs_6_6" );
 		const CompiledShader fragmentShader = CompileShader( desc.fragmentShader, "ps_6_6" );
 
+		std::string error;
+		RenderPipelineState pipeline = CreateRenderPipeline( desc, vertexShader.Bytecode(), fragmentShader.Bytecode(), error );
+		if( !pipeline.Valid() )
+		{
+			throw std::runtime_error( error );
+		}
+
+		return pipeline;
+	}
+
+	RenderPipelineState RenderDevice::CreateRenderPipeline( const RenderPipelineDesc& desc, D3D12_SHADER_BYTECODE vertex, D3D12_SHADER_BYTECODE fragment, std::string& error )
+	{
 		D3D12_GRAPHICS_PIPELINE_STATE_DESC psoDesc{};
 		psoDesc.pRootSignature = manager_->rootSignature_.Get();
-		psoDesc.VS = vertexShader.Bytecode();
-		psoDesc.PS = fragmentShader.Bytecode();
+		psoDesc.VS = vertex;
+		psoDesc.PS = fragment;
 		psoDesc.BlendState = desc.blendState;
 		psoDesc.RasterizerState = desc.rasterizerState;
 		psoDesc.DepthStencilState = desc.depthStencilState;
@@ -748,8 +772,11 @@ namespace ldx12
 		}
 
 		RenderPipelineState pipeline;
-		C_RESULT( manager_->device_->CreateGraphicsPipelineState( &psoDesc, IID_PPV_ARGS( pipeline.pipelineState_.GetAddressOf() ) ),
-			"Failed to create graphics pipeline state." );
+		if( FAILED( manager_->device_->CreateGraphicsPipelineState( &psoDesc, IID_PPV_ARGS( pipeline.pipelineState_.native.GetAddressOf() ) ) ) )
+		{
+			error = "Failed to create Graphics pipeline state.";
+			return {};
+		}
 		pipeline.topology_ = desc.topology;
 		for( uint32_t index = 0; index < numRenderTargets; ++index )
 		{
@@ -760,6 +787,14 @@ namespace ldx12
 
 	ComputePipelineState RenderDevice::CreateComputePipeline( const ComputePipelineDesc& desc )
 	{
+		if( !desc.shaderDirectory.empty() )
+		{
+			ComputePipelineState watched;
+			watched.watched_ = std::make_shared<WatchedPipeline<ComputePipelineDesc, ComputePipelineState>>( desc );
+			watched.watched_->Start( *this, watched );
+			return watched;
+		}
+
 		if( desc.computeShader.source == nullptr )
 		{
 			throw std::runtime_error( "ComputePipelineDesc requires a valid compute shader source." );
@@ -767,13 +802,28 @@ namespace ldx12
 
 		const CompiledShader computeShader = CompileShader( desc.computeShader, "cs_6_6" );
 
+		std::string error;
+		ComputePipelineState pipeline = CreateComputePipeline( computeShader.Bytecode(), error );
+		if( !pipeline.Valid() )
+		{
+			throw std::runtime_error( error );
+		}
+
+		return pipeline;
+	}
+
+	ComputePipelineState RenderDevice::CreateComputePipeline( D3D12_SHADER_BYTECODE compute, std::string& error )
+	{
 		D3D12_COMPUTE_PIPELINE_STATE_DESC psoDesc{};
 		psoDesc.pRootSignature = manager_->rootSignature_.Get();
-		psoDesc.CS = computeShader.Bytecode();
+		psoDesc.CS = compute;
 
 		ComputePipelineState pipeline;
-		C_RESULT( manager_->device_->CreateComputePipelineState( &psoDesc, IID_PPV_ARGS( pipeline.pipelineState_.GetAddressOf() ) ),
-			"Failed to create compute pipeline state." );
+		if( FAILED( manager_->device_->CreateComputePipelineState( &psoDesc, IID_PPV_ARGS( pipeline.pipelineState_.native.GetAddressOf() ) ) ) )
+		{
+			error = "Failed to create Compute pipeline state.";
+			return {};
+		}
 		return pipeline;
 	}
 

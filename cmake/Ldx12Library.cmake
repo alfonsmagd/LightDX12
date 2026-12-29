@@ -16,6 +16,7 @@ set(LDX12_PUBLIC_HEADERS
     "${LDX12_ROOT}/include/Ldx12/Ldx12Native.hpp"
     "${LDX12_ROOT}/include/Ldx12/Ldx12_Defines.hpp"
     "${LDX12_ROOT}/include/Ldx12/HLSLLoader.hpp"
+    "${LDX12_ROOT}/include/Ldx12/ShaderCompiler.hpp"
 )
 
 set(LDX12_PRIVATE_HEADERS
@@ -26,6 +27,7 @@ set(LDX12_PRIVATE_HEADERS
     "${LDX12_ROOT}/src/Ldx12ImmediateCommands.hpp"
     "${LDX12_ROOT}/src/Ldx12Internal.hpp"
     "${LDX12_ROOT}/src/Ldx12ShaderCompiler.hpp"
+    "${LDX12_ROOT}/src/Ldx12WatchedPipeline.hpp"
     "${LDX12_ROOT}/src/Ldx12StagingDevice.hpp"
     "${LDX12_ROOT}/src/Ldx12Swapchain.hpp"
 )
@@ -43,10 +45,13 @@ set(LDX12_SOURCES
     "${LDX12_ROOT}/src/Ldx12Native.cpp"
     "${LDX12_ROOT}/src/Ldx12RenderDevice.cpp"
     "${LDX12_ROOT}/src/Ldx12Resources.cpp"
+    "${LDX12_ROOT}/src/Ldx12DxcLoader.cpp"
     "${LDX12_ROOT}/src/Ldx12ShaderCompiler.cpp"
     "${LDX12_ROOT}/src/Ldx12StagingDevice.cpp"
     "${LDX12_ROOT}/src/Ldx12Swapchain.cpp"
     "${LDX12_ROOT}/src/HLSLLoader.cpp"
+    "${LDX12_ROOT}/src/ShaderCompiler.cpp"
+    "${LDX12_ROOT}/src/ShaderFileWatcher.cpp"
 )
 
 set(LDX12_SHADERS

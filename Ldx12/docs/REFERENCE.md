@@ -2,6 +2,29 @@
 
 See the [README](../../README.md) for getting started and the [public header](../include/Ldx12/Ldx12.hpp) for API declarations.
 
+## Shader cache and live editing
+
+Pipeline creation checks memory first, then reads a compiled `.dxil` from `ShaderCache/v1` beside the executable. On a hit, Ldx12 restores the blob into memory. A missing or corrupt entry, edited source, or changed include causes a new compilation. The cache uses the source, entry point, profile and include directories. Each `.dxil.deps` stores a bytecode checksum and include modification times. The source files must be available to check for edits.
+
+Set `ShaderStageSource::forceRecompile` to skip both caches and replace the saved bytecode on success. `HLSLLoader::ClearCache()` clears the in-memory cache and invalidates borrowed source pointers. Delete the application's `ShaderCache/v1` directory to clear the disk cache after closing it.
+
+Call `CacheFolder()` on a render or compute descriptor to enable automatic reload. Give each stage a file name relative to the directory or an absolute path from `HLSLLoader::LoadStage`. Keep includes under the watched directory for automatic notifications.
+
+```cpp
+RenderPipelineDesc desc{};
+desc.CacheFolder( "shaders" );
+desc.vertexShader.sourceName = "Triangle.hlsl";
+desc.vertexShader.entryPoint = "VSMain";
+desc.fragmentShader.sourceName = "Triangle.hlsl";
+desc.fragmentShader.entryPoint = "PSMain";
+
+RenderPipelineState pipeline = device.CreateRenderPipeline( desc );
+```
+
+LDX12 shares a Windows notification handle across pipelines watching the same directory. It checks for saved changes when acquiring a command buffer with no other recordings active. Compilation runs synchronously. A successful replacement waits for pending GPU work, then swaps the PSO behind the existing handle. Errors go to the debugger and the last working pipeline stays active. If the first compilation fails, check `pipeline.Valid()` before drawing until a valid edit is saved.
+
+[Example 30](../../samples/ReloadingShaderCache/main.cpp) watches the original [triangle shader](../../samples/ReloadingShaderCache/shaders/Triangle.hlsl).
+
 ## Command buffer lifetime
 
 `AcquireCommandBuffer()` reserves a command buffer until it is submitted or discarded. Call `Discard()` when an acquired recording will not be submitted; this immediately returns its slot to the pool and drops its pending resource-state tracking. End an active render pass before submitting or discarding. A command-buffer reference is invalid after either operation.

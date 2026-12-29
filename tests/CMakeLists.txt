@@ -67,3 +67,6 @@ if(LDX12_BUILD_APP)
     ldx12_add_test(Ldx12NodeGraphTests
         SOURCES NodeGraphTests.cpp LIBRARIES Ldx12::App WARNINGS)
 endif()
+ldx12_add_test(Ldx12ShaderCacheTests
+    SOURCES ShaderCacheTests.cpp LIBRARIES Ldx12::Ldx12 TIMEOUT 60)
+target_include_directories(Ldx12ShaderCacheTests PRIVATE "${LDX12_PROJECT_ROOT}/Ldx12/src")

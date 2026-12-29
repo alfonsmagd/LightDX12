@@ -6,6 +6,7 @@
 #include <deque>
 #include <functional>
 #include <list>
+#include <atomic>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -221,11 +222,15 @@ namespace ldx12
 		const char* profile = nullptr;
 		std::string sourceName;
 		std::array<std::string, ourMaxShaderIncludeDirectories> includeDirectories = {};
+		bool forceRecompile = false;
 	};
 
 	struct RenderPipelineDesc
 	{
 		RenderPipelineDesc() noexcept;
+
+		void CacheFolder( const std::string& directory ) { shaderDirectory = directory; }
+		std::string shaderDirectory;
 
 		std::array<RenderPipelineColorAttachmentDesc, ourMaxColorAttachments> color = { RenderPipelineColorAttachmentDesc{
 			DXGI_FORMAT_R8G8B8A8_UNORM } };
@@ -246,6 +251,9 @@ namespace ldx12
 	struct ComputePipelineDesc
 	{
 		ShaderStageSource computeShader = {};
+
+		void CacheFolder( const std::string& directory ) { shaderDirectory = directory; }
+		std::string shaderDirectory;
 	};
 
 	enum class BufferType : uint8_t
@@ -553,6 +561,20 @@ namespace ldx12
 		std::unique_ptr<Swapchain> swapchain_;
 	};
 
+	template<typename Desc, typename Pipeline>
+	struct WatchedPipeline;
+
+	struct PipelineObject final
+	{
+		ComPtr<ID3D12PipelineState> native;
+		const std::atomic<ID3D12PipelineState*>* replacement = nullptr;
+
+		ID3D12PipelineState* Get() const noexcept
+		{
+			return replacement ? replacement->load() : native.Get();
+		}
+	};
+
 	class RenderPipelineState
 	{
 	public:
@@ -570,7 +592,10 @@ namespace ldx12
 		friend class RenderDevice;
 		friend class CommandBuffer;
 
-		ComPtr<ID3D12PipelineState> pipelineState_;
+		template<typename Desc, typename Pipeline>
+		friend struct WatchedPipeline;
+		std::shared_ptr<WatchedPipeline<RenderPipelineDesc, RenderPipelineState>> watched_;
+		PipelineObject pipelineState_;
 		D3D_PRIMITIVE_TOPOLOGY topology_ = D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
 		std::array<DXGI_FORMAT, ourMaxColorAttachments> colorFormats_ = {};
 	};
@@ -592,7 +617,10 @@ namespace ldx12
 		friend class RenderDevice;
 		friend class CommandBuffer;
 
-		ComPtr<ID3D12PipelineState> pipelineState_;
+		template<typename Desc, typename Pipeline>
+		friend struct WatchedPipeline;
+		std::shared_ptr<WatchedPipeline<ComputePipelineDesc, ComputePipelineState>> watched_;
+		PipelineObject pipelineState_;
 	};
 
 	struct ConstantBufferRange final
@@ -808,6 +836,13 @@ namespace ldx12
 	private:
 		friend class DeviceManager;
 		friend class D3D12Native;
+
+		template<typename Desc, typename Pipeline>
+		friend struct WatchedPipeline;
+
+		RenderPipelineState CreateRenderPipeline( const RenderPipelineDesc& desc, D3D12_SHADER_BYTECODE vertex, D3D12_SHADER_BYTECODE fragment, std::string& error );
+		ComputePipelineState CreateComputePipeline( D3D12_SHADER_BYTECODE compute, std::string& error );
+
 
 		explicit RenderDevice( DeviceManager& manager ) noexcept;
 		void ValidateBufferDesc( const BufferDesc& desc ) const;

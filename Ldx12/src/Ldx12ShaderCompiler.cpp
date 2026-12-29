@@ -1,12 +1,12 @@
 #include "Ldx12ShaderCompiler.hpp"
 
 #include <array>
-#include <cstdlib>
 #include <cstring>
-#include <cwctype>
 #include <filesystem>
 #include <fstream>
-#include <optional>
+#include <iomanip>
+#include <map>
+#include <mutex>
 #include <string_view>
 #include <system_error>
 #include <utility>
@@ -109,340 +109,428 @@ namespace ldx12
 			}
 		}
 
-		std::filesystem::path GetExecutableDirectory()
+		using Dependencies = std::map<std::filesystem::path, std::filesystem::file_time_type>;
+
+		struct CachedShader
 		{
-			std::array<wchar_t, MAX_PATH> modulePath{};
-			const DWORD length = GetModuleFileNameW( nullptr, modulePath.data(), static_cast<DWORD>( modulePath.size() ) );
-			if( length == 0 )
+			CompiledShader shader;
+			Dependencies includes;
+			uint64_t sourceHash;
+		};
+
+		std::mutex cacheMutex;
+		using ShaderCache = std::map<std::string, CachedShader>;
+		ShaderCache shaderCache;
+
+		struct DxcComponents
+		{
+			ComPtr<IDxcUtils> utils;
+			ComPtr<IDxcCompiler3> compiler;
+			ComPtr<IDxcIncludeHandler> includeHandler;
+
+			DxcComponents()
 			{
-				return std::filesystem::current_path();
+				const DxcCreateInstanceProc createInstance = LoadDxcCreateInstance();
+
+				C_RESULT( createInstance( CLSID_DxcUtils, IID_PPV_ARGS( utils.GetAddressOf() ) ), "Failed to create IDxcUtils." );
+				C_RESULT( createInstance( CLSID_DxcCompiler, IID_PPV_ARGS( compiler.GetAddressOf() ) ), "Failed to create IDxcCompiler3." );
+				C_RESULT( utils->CreateDefaultIncludeHandler( includeHandler.GetAddressOf() ), "Failed to create DXC include handler." );
+			}
+		};
+
+		void AppendCacheField( std::string& key, const char* field )
+		{
+			key.push_back( '\0' );
+			key.append( field );
+		}
+
+		std::string ShaderCacheKey( const ShaderStageSource& stage, const char* profile )
+		{
+			std::string key = stage.sourceName;
+			AppendCacheField( key, profile );
+			AppendCacheField( key, stage.entryPoint != nullptr ? stage.entryPoint : "main" );
+			for( const std::string& directory : stage.includeDirectories )
+			{
+				AppendCacheField( key, directory.c_str() );
 			}
 
-			return std::filesystem::path( modulePath.data(), modulePath.data() + length ).parent_path();
-		}
-
-		std::wstring ToLowerAscii( std::wstring text )
-		{
-			std::transform( text.begin(), text.end(), text.begin(), []( wchar_t character ) { return static_cast<wchar_t>( towlower( character ) ); } );
-			return text;
-		}
-
-		bool IsBlockedDxCompilerPath( const std::filesystem::path& path )
-		{
-			const std::wstring normalized = ToLowerAscii( path.wstring() );
-			return normalized.find( L"\\renderdoc\\plugins\\d3d12\\dxcompiler.dll" ) != std::wstring::npos ||
-				   normalized.find( L"\\bravesoftware\\brave-browser\\" ) != std::wstring::npos;
-		}
-
-		bool HasSiblingDxil( const std::filesystem::path& compilerPath )
-		{
-			std::error_code error;
-			return std::filesystem::exists( compilerPath.parent_path() / "dxil.dll", error );
-		}
-
-		using VersionParts = std::array<uint32_t, 4>;
-
-		std::optional<VersionParts> ParseDottedVersion( std::wstring_view versionText )
-		{
-			VersionParts parts = {};
-			uint32_t partCount = 0;
-			uint32_t current = 0;
-			bool hasDigits = false;
-
-			for( const wchar_t character : versionText )
+			if( stage.sourceName.empty() )
 			{
-				if( character >= L'0' && character <= L'9' )
+				AppendCacheField( key, stage.source );
+			}
+			return key;
+		}
+
+		bool IncludesAreCurrent( const Dependencies& includes )
+		{
+			for( const Dependencies::value_type& dependency : includes )
+			{
+				std::error_code error;
+				if( std::filesystem::last_write_time( dependency.first, error ) != dependency.second || error )
 				{
-					hasDigits = true;
-					current = current * 10u + static_cast<uint32_t>( character - L'0' );
-					continue;
+					return false;
+				}
+			}
+
+			return true;
+		}
+
+		const CachedShader* FindCurrentShader( const std::string& key, uint64_t sourceHash )
+		{
+			const ShaderCache::const_iterator found = shaderCache.find( key );
+			if( found == shaderCache.end() )
+			{
+				return nullptr;
+			}
+
+			const CachedShader& cached = found->second;
+			if( cached.shader.Blob() == nullptr )
+			{
+				return nullptr;
+			}
+
+			if( cached.sourceHash != sourceHash )
+			{
+				return nullptr;
+			}
+
+			if( !IncludesAreCurrent( cached.includes ) )
+			{
+				return nullptr;
+			}
+
+			return &cached;
+		}
+
+		uint64_t BytecodeHash( const CompiledShader& shader )
+		{
+			const D3D12_SHADER_BYTECODE code = shader.Bytecode();
+			const std::string_view bytes( static_cast<const char*>( code.pShaderBytecode ), code.BytecodeLength );
+
+			return StableHashString( bytes );
+		}
+
+		bool LoadShaderFromDisk( const std::filesystem::path& path, CachedShader& cached )
+		{
+			std::ifstream metadata( path.wstring() + L".deps", std::ios::binary );
+			uint64_t expectedHash = 0;
+			size_t includeCount = 0;
+
+			if( !( metadata >> expectedHash >> includeCount ) )
+			{
+				return false;
+			}
+
+			for( size_t index = 0; index < includeCount; ++index )
+			{
+				std::filesystem::path includePath;
+				int64_t ticks = 0;
+
+				if( !( metadata >> includePath >> ticks ) )
+				{
+					return false;
 				}
 
-				if( character == L'.' )
+				const std::filesystem::file_time_type modified( std::filesystem::file_time_type::duration{ ticks } );
+				cached.includes.emplace( includePath, modified );
+			}
+
+			if( !IncludesAreCurrent( cached.includes ) )
+			{
+				return false;
+			}
+
+			// Read the DXIL container directly into a blob that can be passed to D3D12.
+			if( FAILED( D3DReadFileToBlob( path.c_str(), cached.shader.d3dBlob_.GetAddressOf() ) ) )
+			{
+				return false;
+			}
+
+			return BytecodeHash( cached.shader ) == expectedHash;
+		}
+
+		bool SaveShaderToDisk( const std::filesystem::path& path, const CompiledShader& shader, const Dependencies& includes )
+		{
+			std::error_code error;
+			std::filesystem::create_directories( path.parent_path(), error );
+			if( error )
+			{
+				return false;
+			}
+
+			const D3D12_SHADER_BYTECODE code = shader.Bytecode();
+			std::ofstream file( path, std::ios::binary | std::ios::trunc );
+
+			file.write( static_cast<const char*>( code.pShaderBytecode ), code.BytecodeLength );
+			file.close();
+			if( !file )
+			{
+				return false;
+			}
+
+			std::ofstream metadata( path.wstring() + L".deps", std::ios::binary | std::ios::trunc );
+			metadata << BytecodeHash( shader ) << ' ' << includes.size() << '\n';
+			for( const Dependencies::value_type& dependency : includes )
+			{
+				metadata << dependency.first << ' ' << dependency.second.time_since_epoch().count() << '\n';
+			}
+
+			metadata.close();
+			return metadata.good();
+		}
+
+		void RemovePreviousShaders( const std::filesystem::path& currentPath, uint64_t cacheId )
+		{
+			const std::wstring prefix = std::to_wstring( cacheId ) + L"_";
+			std::error_code error;
+			std::filesystem::directory_iterator entry( currentPath.parent_path(), error );
+			const std::filesystem::directory_iterator end;
+
+			while( !error && entry != end )
+			{
+				const std::filesystem::path path = entry->path();
+				const std::wstring name = path.filename().wstring();
+
+				if( path != currentPath && path.extension() == L".dxil" && name.starts_with( prefix ) )
 				{
-					if( partCount == parts.size() )
+					std::error_code removeError;
+					std::filesystem::remove( path, removeError );
+					if( !removeError )
 					{
-						return std::nullopt;
+						std::filesystem::remove( path.wstring() + L".deps", removeError );
 					}
-					parts[ partCount++ ] = hasDigits ? current : 0u;
-					current = 0;
-					hasDigits = false;
-					continue;
 				}
 
-				return std::nullopt;
+				entry.increment( error );
 			}
-
-			if( hasDigits )
-			{
-				if( partCount == parts.size() )
-				{
-					return std::nullopt;
-				}
-				parts[ partCount++ ] = current;
-			}
-
-			return partCount > 0 ? std::optional<VersionParts>( parts ) : std::nullopt;
 		}
 
-		bool IsVersionGreater( const VersionParts& left, const VersionParts& right )
+		ComPtr<IDxcResult> RunDxc( DxcComponents& dxc, const ShaderStageSource& stage, const char* profile, uint64_t shaderHash, std::filesystem::path& pdbPath )
 		{
-			for( size_t index = 0; index < left.size(); ++index )
-			{
-				const uint32_t leftPart = left[ index ];
-				const uint32_t rightPart = right[ index ];
-				if( leftPart != rightPart )
-				{
-					return leftPart > rightPart;
-				}
-			}
+			const std::wstring entryPoint = ToWide( stage.entryPoint != nullptr ? stage.entryPoint : "main" );
+			const std::wstring targetProfile = ToWide( profile );
+			const std::wstring sanitizedEntryPoint = SanitizeFileName( entryPoint );
+			const std::wstring sanitizedProfile = SanitizeFileName( targetProfile );
 
-			return false;
-		}
+			const std::filesystem::path shaderDebugDirectory = GetShaderDebugOutputDirectory();
+			pdbPath =
+				shaderDebugDirectory / ( sanitizedEntryPoint + L"_" + sanitizedProfile + L"_" + std::to_wstring( shaderHash ) + L".pdb" );
+			const std::wstring pdbPathWide = pdbPath.wstring();
 
-		std::filesystem::path FindLatestWindowsSdkDxCompiler()
-		{
-			wchar_t* programFilesX86Raw = nullptr;
-			size_t programFilesX86Length = 0;
-			if( _wdupenv_s( &programFilesX86Raw, &programFilesX86Length, L"ProgramFiles(x86)" ) != 0 || programFilesX86Raw == nullptr )
-			{
-				return {};
-			}
-			const std::filesystem::path programFilesX86Path( programFilesX86Raw );
-			free( programFilesX86Raw );
+			std::array<LPCWSTR, 12u + ourMaxShaderIncludeDirectories * 2u> arguments = {
+				L"-E", entryPoint.c_str(),
+				L"-T", targetProfile.c_str(),
+				L"-HV", L"2021",
+				DXC_ARG_WARNINGS_ARE_ERRORS,
+				DXC_ARG_PACK_MATRIX_ROW_MAJOR,
+				L"-Zi",
+				L"-Fd", pdbPathWide.c_str(),
+				DXC_ARG_DEBUG
+			};
 
-			const std::filesystem::path sdkBinDirectory = programFilesX86Path / "Windows Kits" / "10" / "bin";
-			std::error_code error;
-			if( !std::filesystem::exists( sdkBinDirectory, error ) )
-			{
-				return {};
-			}
+			std::array<std::wstring, ourMaxShaderIncludeDirectories> directories{};
+			uint32_t argumentCount = 12;
 
-			std::filesystem::path bestCompilerPath;
-			VersionParts bestVersionParts = {};
-			for( const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator( sdkBinDirectory, error ) )
+			for( size_t index = 0; index < stage.includeDirectories.size(); ++index )
 			{
-				if( error || !entry.is_directory( error ) )
+				if( stage.includeDirectories[ index ].empty() )
 				{
 					continue;
 				}
 
-				const std::optional<VersionParts> parsedVersion = ParseDottedVersion( entry.path().filename().wstring() );
-				if( !parsedVersion.has_value() )
-				{
-					continue;
-				}
-				const VersionParts& versionParts = *parsedVersion;
-
-				const std::filesystem::path candidateCompiler = entry.path() / "x64" / "dxcompiler.dll";
-				if( !HasSiblingDxil( candidateCompiler ) )
-				{
-					continue;
-				}
-
-				if( bestCompilerPath.empty() || IsVersionGreater( versionParts, bestVersionParts ) )
-				{
-					bestCompilerPath = candidateCompiler;
-					bestVersionParts = versionParts;
-				}
+				directories[ index ] = ToWide( stage.includeDirectories[ index ].c_str() );
+				arguments[ argumentCount++ ] = L"-I";
+				arguments[ argumentCount++ ] = directories[ index ].c_str();
 			}
 
-			return bestCompilerPath;
+			DxcBuffer sourceBuffer{};
+			sourceBuffer.Ptr = stage.source;
+			sourceBuffer.Size = std::strlen( stage.source );
+			sourceBuffer.Encoding = DXC_CP_UTF8;
+
+			ComPtr<IDxcResult> result;
+			C_RESULT( dxc.compiler->Compile( &sourceBuffer,
+						  arguments.data(),
+						  argumentCount,
+						  dxc.includeHandler.Get(),
+						  IID_PPV_ARGS( result.GetAddressOf() ) ),
+				"Failed to invoke DXC shader compilation." );
+
+			return result;
 		}
 
-		HMODULE TryLoadDxCompilerFromPath( const std::filesystem::path& candidate )
+		bool CompilationSucceeded( IDxcResult* result, std::string* diagnostics )
 		{
-			std::error_code error;
-			if( !std::filesystem::exists( candidate, error ) || IsBlockedDxCompilerPath( candidate ) )
+			HRESULT status = S_OK;
+			C_RESULT( result->GetStatus( &status ), "Failed to query DXC compilation status." );
+			if( FAILED( status ) )
 			{
-				return nullptr;
+				ComPtr<IDxcBlobUtf8> errors;
+				result->GetOutput( DXC_OUT_ERRORS, IID_PPV_ARGS( errors.GetAddressOf() ), nullptr );
+
+				const char* message = errors && errors->GetStringLength() ? errors->GetStringPointer() : "Failed to compile shader with DXC.";
+				if( diagnostics == nullptr )
+				{
+					throw std::runtime_error( message );
+				}
+
+				*diagnostics = message;
+				return false;
 			}
 
-			if( !HasSiblingDxil( candidate ) )
-			{
-				return nullptr;
-			}
-
-			return LoadLibraryExW( candidate.c_str(),
-				nullptr,
-				LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32 );
+			return true;
 		}
 
-		HMODULE LoadDxCompilerModule()
+		bool ReadDependencies( IDxcBlob* pdbBlob, const char* source, Dependencies& includes )
 		{
-			const std::filesystem::path executableDirectory = GetExecutableDirectory();
-			const std::filesystem::path currentDirectory = std::filesystem::current_path();
-			const std::filesystem::path sdkCompiler = FindLatestWindowsSdkDxCompiler();
+			// DXC records resolved include paths in the debug information.
 
-			std::array<std::filesystem::path, 3> candidates = {};
-			uint32_t candidateCount = 0;
-			candidates[ candidateCount++ ] = executableDirectory / "dxcompiler.dll";
-			if( currentDirectory != executableDirectory )
-			{
-				candidates[ candidateCount++ ] = currentDirectory / "dxcompiler.dll";
-			}
-			if( !sdkCompiler.empty() )
-			{
-				candidates[ candidateCount++ ] = sdkCompiler;
-			}
+			ComPtr<IDxcPdbUtils2> debugInfo;
+			UINT32 sourceCount = 0;
 
-			for( uint32_t candidateIndex = 0; candidateIndex < candidateCount; ++candidateIndex )
+			if( pdbBlob && SUCCEEDED( LoadDxcCreateInstance()( CLSID_DxcPdbUtils, IID_PPV_ARGS( debugInfo.GetAddressOf() ) ) ) &&
+				SUCCEEDED( debugInfo->Load( pdbBlob ) ) && SUCCEEDED( debugInfo->GetSourceCount( &sourceCount ) ) )
 			{
-				const std::filesystem::path& candidate = candidates[ candidateIndex ];
-				if( HMODULE module = TryLoadDxCompilerFromPath( candidate ); module != nullptr )
+				for( UINT32 index = 1; index < sourceCount; ++index )
 				{
-					return module;
+					ComPtr<IDxcBlobWide> name;
+					if( FAILED( debugInfo->GetSourceName( index, name.GetAddressOf() ) ) )
+					{
+						return false;
+					}
+
+					const std::filesystem::path path( name->GetStringPointer() );
+					std::error_code error;
+					const std::filesystem::file_time_type modified = std::filesystem::last_write_time( path, error );
+
+					if( error )
+					{
+						return false;
+					}
+
+					includes.emplace( path, modified );
 				}
 			}
-
-			HMODULE module = LoadLibraryExW( L"dxcompiler.dll",
-				nullptr,
-				LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32 | LOAD_LIBRARY_SEARCH_USER_DIRS );
-			if( module != nullptr )
+			else if( std::strstr( source, "include" ) != nullptr )
 			{
-				std::array<wchar_t, MAX_PATH> loadedPath{};
-				const DWORD length = GetModuleFileNameW( module, loadedPath.data(), static_cast<DWORD>( loadedPath.size() ) );
-				if( length == 0 )
-				{
-					FreeLibrary( module );
-					return nullptr;
-				}
-
-				const std::filesystem::path loadedModulePath( loadedPath.data(), loadedPath.data() + length );
-				if( IsBlockedDxCompilerPath( loadedModulePath ) || !HasSiblingDxil( loadedModulePath ) )
-				{
-					FreeLibrary( module );
-					return nullptr;
-				}
+				return false;
 			}
 
-			return module;
-		}
-
-		DxcCreateInstanceProc LoadDxcCreateInstance()
-		{
-			static DxcCreateInstanceProc ourCreateInstance = []() -> DxcCreateInstanceProc
-			{
-				HMODULE module = LoadDxCompilerModule();
-				if( module == nullptr )
-				{
-					return nullptr;
-				}
-
-				return reinterpret_cast<DxcCreateInstanceProc>( GetProcAddress( module, "DxcCreateInstance" ) );
-			}();
-
-			if( ourCreateInstance == nullptr )
-			{
-				throw std::runtime_error( "Failed to locate dxcompiler.dll for DXC shader compilation." );
-			}
-
-			return ourCreateInstance;
+			return true;
 		}
 	}
 
-	CompiledShader CompileShader( const ShaderStageSource& stage, const char* defaultProfile )
+	void ClearCompiledShaderCache() noexcept
 	{
-		const char* profile = stage.profile != nullptr ? stage.profile : defaultProfile;
-		if( stage.source == nullptr || profile == nullptr )
+		std::lock_guard<std::mutex> lock( cacheMutex );
+		shaderCache.clear();
+	}
+
+	CompiledShader CompileShader( const ShaderStageSource& stage, const char* defaultProfile, std::string* diagnostics )
+	{
+		// The target selects the shader stage and shader model, e.g. vs_6_6 or ps_6_6.
+		const char* targetProfile = defaultProfile;
+		if( stage.profile != nullptr )
 		{
-			throw std::runtime_error( "Shader source or profile is invalid." );
+			targetProfile = stage.profile;
 		}
 
-		const DxcCreateInstanceProc createInstance = LoadDxcCreateInstance();
-
-		ComPtr<IDxcUtils> utils;
-		ComPtr<IDxcCompiler3> compiler;
-		C_RESULT( createInstance( CLSID_DxcUtils, __uuidof( IDxcUtils ), reinterpret_cast<void**>( utils.GetAddressOf() ) ), "Failed to create IDxcUtils." );
-		C_RESULT( createInstance( CLSID_DxcCompiler, __uuidof( IDxcCompiler3 ), reinterpret_cast<void**>( compiler.GetAddressOf() ) ),
-			"Failed to create IDxcCompiler3." );
-
-		ComPtr<IDxcIncludeHandler> includeHandler;
-		C_RESULT( utils->CreateDefaultIncludeHandler( includeHandler.GetAddressOf() ), "Failed to create DXC include handler." );
-
-		const std::wstring entryPoint = ToWide( stage.entryPoint != nullptr ? stage.entryPoint : "main" );
-		const std::wstring targetProfile = ToWide( profile );
-		const std::wstring sanitizedEntryPoint = SanitizeFileName( entryPoint );
-		const std::wstring sanitizedProfile = SanitizeFileName( targetProfile );
-		const uint64_t shaderHash = StableHashString( std::string_view( stage.source, std::strlen( stage.source ) ) ) ^
-									StableHashString( std::string_view( stage.entryPoint != nullptr ? stage.entryPoint : "main" ) ) ^
-									StableHashString( std::string_view( profile ) );
-		const std::filesystem::path shaderDebugDirectory = GetShaderDebugOutputDirectory();
-		const std::filesystem::path pdbPath =
-			shaderDebugDirectory / ( sanitizedEntryPoint + L"_" + sanitizedProfile + L"_" + std::to_wstring( shaderHash ) + L".pdb" );
-		const std::wstring pdbPathWide = pdbPath.wstring();
-
-		std::array<std::wstring, ourMaxShaderIncludeDirectories> ownedArguments = {};
-		uint32_t ownedArgumentCount = 0;
-		std::array<LPCWSTR, 12u + ourMaxShaderIncludeDirectories * 2u> arguments = {};
-		uint32_t argumentCount = 0;
-		const auto pushArgument = [ &arguments, &argumentCount ]( LPCWSTR argument ) { arguments[ argumentCount++ ] = argument; };
-		const auto pushOwnedArgument = [ &ownedArguments, &ownedArgumentCount, &arguments, &argumentCount ]( std::wstring argument )
+		if( stage.source == nullptr )
 		{
-			ownedArguments[ ownedArgumentCount ] = std::move( argument );
-			arguments[ argumentCount++ ] = ownedArguments[ ownedArgumentCount++ ].c_str();
-		};
+			throw std::invalid_argument( "Missing HLSL source." );
+		}
 
-		pushArgument( L"-E" );
-		pushArgument( entryPoint.c_str() );
-		pushArgument( L"-T" );
-		pushArgument( targetProfile.c_str() );
-		pushArgument( L"-HV" );
-		pushArgument( L"2021" );
-		pushArgument( DXC_ARG_WARNINGS_ARE_ERRORS );
-		pushArgument( DXC_ARG_PACK_MATRIX_ROW_MAJOR );
-		pushArgument( L"-Zi" );
-		pushArgument( L"-Fd" );
-		pushArgument( pdbPathWide.c_str() );
-		pushArgument( DXC_ARG_DEBUG );
-		for( const std::string& includeDirectory : stage.includeDirectories )
+		if( targetProfile == nullptr )
 		{
-			if( includeDirectory.empty() )
+			throw std::invalid_argument( "Missing DXC target profile." );
+		}
+
+		const uint64_t sourceHash = StableHashString( stage.source );
+		std::string key = ShaderCacheKey( stage, targetProfile );
+
+		std::lock_guard<std::mutex> lock( cacheMutex );
+		if( !stage.forceRecompile )
+		{
+			const CachedShader* cached = FindCurrentShader( key, sourceHash );
+			if( cached != nullptr )
 			{
-				continue;
+				return cached->shader;
 			}
-
-			pushArgument( L"-I" );
-			pushOwnedArgument( ToWide( includeDirectory.c_str() ) );
 		}
 
-		DxcBuffer sourceBuffer{};
-		sourceBuffer.Ptr = stage.source;
-		sourceBuffer.Size = std::strlen( stage.source );
-		sourceBuffer.Encoding = DXC_CP_UTF8;
+		// A new process starts with empty memory. Restore a previous successful build from disk.
+		const uint64_t cacheId = StableHashString( key );
+		const std::filesystem::path cacheDirectory = GetShaderDebugOutputDirectory().parent_path() / "ShaderCache" / "v1";
+		const std::filesystem::path blobPath = cacheDirectory / ( std::to_wstring( cacheId ) + L"_" + std::to_wstring( sourceHash ) + L".dxil" );
 
-		ComPtr<IDxcResult> result;
-		C_RESULT( compiler->Compile( &sourceBuffer,
-					  arguments.data(),
-					  argumentCount,
-					  includeHandler.Get(),
-					  __uuidof( IDxcResult ),
-					  reinterpret_cast<void**>( result.GetAddressOf() ) ),
-			"Failed to invoke DXC shader compilation." );
-
-		HRESULT status = S_OK;
-		C_RESULT( result->GetStatus( &status ), "Failed to query DXC compilation status." );
-		if( FAILED( status ) )
+		if( !stage.forceRecompile )
 		{
-			ComPtr<IDxcBlobUtf8> errors;
-			if( SUCCEEDED( result->GetOutput( DXC_OUT_ERRORS, __uuidof( IDxcBlobUtf8 ), reinterpret_cast<void**>( errors.GetAddressOf() ), nullptr ) ) &&
-				errors != nullptr && errors->GetStringLength() > 0 )
+			CachedShader restored{};
+			if( LoadShaderFromDisk( blobPath, restored ) )
 			{
-				throw std::runtime_error( errors->GetStringPointer() );
-			}
+				for( const Dependencies::value_type& dependency : restored.includes )
+				{
+					restored.shader.dependencies.insert( dependency.first );
+				}
 
-			throw std::runtime_error( "Failed to compile shader with DXC." );
+				restored.sourceHash = sourceHash;
+				shaderCache.insert_or_assign( key, restored );
+				return restored.shader;
+			}
 		}
 
+		// Compile on the calling thread only when the cache cannot supply valid bytecode.
+		DxcComponents dxc;
+		std::filesystem::path pdbPath;
+
+		// Distinguish debug files for different sources and compilation settings.
+		const uint64_t debugFileId = sourceHash ^ cacheId;
+		const ComPtr<IDxcResult> result = RunDxc( dxc, stage, targetProfile, debugFileId, pdbPath );
+
+		if( !CompilationSucceeded( result.Get(), diagnostics ) )
+		{
+			return {};
+		}
+
+		// Retrieve the new DXIL blob only after DXC reports success.
 		CompiledShader compiledShader;
-		C_RESULT( result->GetOutput( DXC_OUT_OBJECT, __uuidof( IDxcBlob ), reinterpret_cast<void**>( compiledShader.dxcBlob_.GetAddressOf() ), nullptr ),
+		C_RESULT( result->GetOutput( DXC_OUT_OBJECT, IID_PPV_ARGS( compiledShader.dxcBlob_.GetAddressOf() ), nullptr ),
 			"Failed to retrieve DXC shader bytecode." );
 
 		ComPtr<IDxcBlob> pdbBlob;
-		if( SUCCEEDED( result->GetOutput( DXC_OUT_PDB, __uuidof( IDxcBlob ), reinterpret_cast<void**>( pdbBlob.GetAddressOf() ), nullptr ) ) &&
+		if( SUCCEEDED( result->GetOutput( DXC_OUT_PDB, IID_PPV_ARGS( pdbBlob.GetAddressOf() ), nullptr ) ) &&
 			pdbBlob != nullptr )
 		{
 			WriteBlobToFile( pdbPath, pdbBlob.Get() );
+		}
+
+		Dependencies includes;
+		if( ReadDependencies( pdbBlob.Get(), stage.source, includes ) )
+		{
+			for( const Dependencies::value_type& dependency : includes )
+			{
+				compiledShader.dependencies.insert( dependency.first );
+			}
+
+			shaderCache.insert_or_assign( std::move( key ), CachedShader{ compiledShader, includes, sourceHash } );
+
+			// A watched pipeline commits both stages only after publishing a valid PSO.
+			const std::function<void()> save = [ blobPath, cacheId, compiledShader, includes = std::move( includes ) ]
+			{
+				if( SaveShaderToDisk( blobPath, compiledShader, includes ) )
+				{
+					RemovePreviousShaders( blobPath, cacheId );
+				}
+			};
+
+			if( diagnostics )
+			{
+				compiledShader.saveToDisk = save;
+			}
+			else
+			{
+				save();
+			}
 		}
 
 		return compiledShader;
