@@ -1,1 +1,2 @@
 ldx12_add_example(00_Compatibility Compatibility LIBRARIES Ldx12::Ldx12)
+set_target_properties(00_Compatibility PROPERTIES WIN32_EXECUTABLE FALSE)

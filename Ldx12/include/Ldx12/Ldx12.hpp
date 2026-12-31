@@ -393,7 +393,7 @@ namespace ldx12
 		DXGI_FORMAT swapchainFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
 		D3D_FEATURE_LEVEL minimumFeatureLevel = D3D_FEATURE_LEVEL_12_0;
 		uint32_t preferredAdapterVendor = LDX12_PREFERRED_GPU_VENDOR;
-		// Other indices use EnumAdapters1; an unavailable or incompatible choice falls back.
+		// Other indices use DXGI_GPU_PREFERENCE_UNSPECIFIED; an unavailable or incompatible choice falls back.
 		uint32_t adapterIndex = LDX12_PREFERRED_GPU_INDEX;
 	};
 
@@ -427,6 +427,11 @@ namespace ldx12
 	// requirement. Use this overload when the report must be displayed by the
 	// application instead of the default output.
 	bool InitialTestReport( std::string& report, const ContextDesc& desc = ContextDesc{} );
+
+	// Lists every DXGI adapter in explicit-index order, including excluded software
+	// adapters. Returns true if at least one hardware adapter meets the requirements.
+	// Does not initialize DeviceManager or print to the console.
+	bool AdapterCompatibilityReport( std::string& report, D3D_FEATURE_LEVEL minimumFeatureLevel = D3D_FEATURE_LEVEL_12_0 );
 
 	// Returns true when the probed capabilities satisfy Ldx12's hard
 	// requirements: feature level 12_0, Shader Model 6.6 and Resource Binding

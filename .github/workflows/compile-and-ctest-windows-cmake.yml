@@ -395,7 +395,7 @@ jobs:
   examples:
     name: Examples
     needs: changes
-    if: needs.changes.outputs.engine == 'true' || needs.changes.outputs.examples == 'true'
+    if: startsWith(github.ref, 'refs/tags/v') || needs.changes.outputs.engine == 'true' || needs.changes.outputs.examples == 'true'
     runs-on: windows-2025
     timeout-minutes: 20
 
@@ -405,7 +405,7 @@ jobs:
 
       - name: Configure examples
         run: >-
-          cmake -S . -B build-examples
+          cmake -S . -B build-examples -G "Visual Studio 17 2022" -A x64
           -DLDX12_BUILD_APP=ON
           -DLDX12_BUILD_EXAMPLES=ON
           -DLDX12_BUILD_TESTS=OFF
@@ -413,3 +413,15 @@ jobs:
 
       - name: Build examples
         run: cmake --build build-examples --config Debug --parallel
+
+      - name: Build release compatibility executable
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: cmake --build build-examples --config Release --target 00_Compatibility --parallel
+
+      - name: Upload compatibility release artifact
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v7
+        with:
+          name: Ldx12-Compatibility
+          path: build-examples/samples/Compatibility/Release/Compatibility.exe
+          if-no-files-found: error

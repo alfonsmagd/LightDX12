@@ -2,7 +2,9 @@
 
 ## 0. Compatibility
 
-Run `00_Compatibility` to see which GPU Ldx12 selects and whether it supports feature level 12_0, Shader Model 6.6 and Resource Binding Tier 3. If the GPU meets those requirements, the sample initializes Ldx12 without a swapchain. The dialog tells you whether you can continue with the samples and reports any initialization error.
+Build `00_Compatibility` and run `Compatibility.exe` without arguments. The console lists the DXGI adapters and summarizes their indices by compatibility. The sample attempts to initialize Ldx12 without a swapchain if at least one adapter is compatible. It reports the active GPU and its LUID, or reports that no GPU was initialized. When opened directly, the console waits for Enter before closing.
+
+For a tagged release, download the `Ldx12-Compatibility` artifact from the tag's CI run and attach the extracted `Compatibility.exe` to the GitHub Release. The executable needs x64 DXC runtime DLLs to complete startup; it still reports adapter compatibility if those DLLs are missing.
 
 [View source](../samples/Compatibility)
 
@@ -131,3 +133,9 @@ A rotating red cube and an orbiting point-light sphere use CB0 for per-object da
 An ImGui playground for animated blur radii, independent X/Y filtering, HDR highlights and image loading, based on Aras Pranckevicius' Smol Gaussian algorithm.
 
 [View source and controls](../samples/AnimatedBlur)
+
+## 30. Reloading Shader Cache
+
+Open [Triangle.hlsl](../samples/ReloadingShaderCache/shaders/Triangle.hlsl) and edit the three RGB values in `colors` while the triangle is running. Save to see the new colors. Compilation errors appear in the debugger output while the last working triangle stays on screen. Fix the shader and save again to resume live updates.
+
+[View source](../samples/ReloadingShaderCache)

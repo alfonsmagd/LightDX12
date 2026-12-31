@@ -11,7 +11,7 @@
 
 // Override these defaults for the library and every consumer, or edit them here.
 #ifndef LDX12_PREFERRED_GPU_VENDOR
-	#define LDX12_PREFERRED_GPU_VENDOR LDX12_GPU_VENDOR_NVIDIA
+	#define LDX12_PREFERRED_GPU_VENDOR LDX12_GPU_VENDOR_DEFAULT
 #endif
 
 // UINT32_MAX selects the first compatible adapter according to the vendor preference.

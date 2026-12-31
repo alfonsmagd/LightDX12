@@ -58,6 +58,7 @@ namespace ldx12
 		{
 			ComPtr<IDXGIAdapter1> adapter;
 			DXGI_ADAPTER_DESC1 desc = {};
+			uint32_t index = 0;
 			bool preferred = false;
 		};
 
@@ -134,7 +135,7 @@ namespace ldx12
 			return MakeCapability( querySucceeded && tier >= D3D12_RENDER_PASS_TIER_1, detail );
 		}
 
-		HRESULT CollectAdapterCandidates( IDXGIFactory6* factory, const ContextDesc& desc, std::deque<AdapterCandidate>& candidates )
+		HRESULT CollectAdapterCandidates( IDXGIFactory6* factory, const ContextDesc& desc, std::deque<AdapterCandidate>& candidates, bool includeSoftware = false )
 		{
 			const bool hasPreferredIndex = desc.adapterIndex != UINT32_MAX;
 			const bool hasPreferredVendor = desc.preferredAdapterVendor != LDX12_GPU_VENDOR_DEFAULT;
@@ -163,7 +164,7 @@ namespace ldx12
 				}
 
 				const bool isHardwareAdapter = ( candidate.desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE ) == 0;
-				if( !isHardwareAdapter )
+				if( !isHardwareAdapter && !includeSoftware )
 				{
 					continue;
 				}
@@ -171,6 +172,7 @@ namespace ldx12
 				const bool matchesIndex = adapterIndex == desc.adapterIndex;
 				const bool matchesVendor = hasPreferredVendor && candidate.desc.VendorId == desc.preferredAdapterVendor;
 
+				candidate.index = adapterIndex;
 				candidate.preferred = hasPreferredIndex ? matchesIndex : matchesVendor;
 				candidates.push_back( std::move( candidate ) );
 			}
@@ -612,6 +614,88 @@ namespace ldx12
 		std::fflush( stdout );
 
 		return result;
+	}
+
+	bool AdapterCompatibilityReport( std::string& report, D3D_FEATURE_LEVEL minimumFeatureLevel )
+	{
+		report = "Ldx12 adapter compatibility\n";
+
+		ComPtr<IDXGIFactory6> factory;
+		if( FAILED( CreateDXGIFactory2( 0, IID_PPV_ARGS( factory.GetAddressOf() ) ) ) )
+		{
+			report += "Could not create a DXGI factory.\n";
+			return false;
+		}
+
+		ContextDesc desc{};
+		desc.preferHighPerformanceAdapter = false;
+		desc.preferredAdapterVendor = LDX12_GPU_VENDOR_DEFAULT;
+		desc.adapterIndex = UINT32_MAX;
+
+		std::deque<AdapterCandidate> candidates;
+		if( FAILED( CollectAdapterCandidates( factory.Get(), desc, candidates, true ) ) )
+		{
+			report += "Could not enumerate DXGI adapters.\n";
+			return false;
+		}
+
+		std::string compatibleIndices;
+		std::string incompatibleIndices;
+		std::string excludedIndices;
+
+		for( const AdapterCandidate& candidate : candidates )
+		{
+			const DeviceProperties properties = GetAdapterProperties( candidate.desc );
+			const std::string index = std::to_string( candidate.index );
+
+			char adapterLine[ 640 ] = {};
+			sprintf_s( adapterLine, "\n[%s] %s (LUID %08lX:%08lX, %llu MiB dedicated VRAM)\n",
+				index.c_str(), properties.adapterName,
+				static_cast<unsigned long>( properties.adapterLuid.HighPart ), static_cast<unsigned long>( properties.adapterLuid.LowPart ),
+				static_cast<unsigned long long>( properties.dedicatedVideoMemoryBytes / ( 1024ull * 1024ull ) ) );
+			report += adapterLine;
+
+			std::string* indices = &excludedIndices;
+			if( ( candidate.desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE ) != 0 )
+			{
+				report += "  Excluded: software adapter.\n";
+			}
+			else
+			{
+				ComPtr<ID3D12Device> device;
+				if( FAILED( D3D12CreateDevice( candidate.adapter.Get(), minimumFeatureLevel, IID_PPV_ARGS( device.GetAddressOf() ) ) ) )
+				{
+					report += "  Not compatible: D3D12 device creation failed at the requested feature level.\n";
+					indices = &incompatibleIndices;
+				}
+				else
+				{
+					InitialTestResult result = EvaluateAdapterCapabilities( device.Get(), candidate.desc );
+					SetReportMessage( result );
+
+					AppendReportLine( report, "Feature level 12_0", result.featureLevel12 );
+					AppendReportLine( report, "Shader Model 6.6", result.shaderModel66 );
+					AppendReportLine( report, "Resource Binding Tier 3", result.resourceBindingTier3 );
+					AppendReportLine( report, "Native render passes (optional)", result.renderPasses );
+					report += "  ";
+					report += result.message;
+					report += '\n';
+					indices = result.compatible ? &compatibleIndices : &incompatibleIndices;
+				}
+			}
+
+			if( !indices->empty() )
+			{
+				*indices += ", ";
+			}
+			*indices += index;
+		}
+
+		report += "\nCompatible indices: " + ( compatibleIndices.empty() ? "none" : compatibleIndices ) + '\n';
+		report += "Incompatible indices: " + ( incompatibleIndices.empty() ? "none" : incompatibleIndices ) + '\n';
+		report += "Excluded indices: " + ( excludedIndices.empty() ? "none" : excludedIndices ) + '\n';
+
+		return !compatibleIndices.empty();
 	}
 
 	void DeviceManager::Initialize()

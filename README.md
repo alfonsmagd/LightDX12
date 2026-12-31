@@ -12,6 +12,45 @@ Its philosophy is conceptually inspired by [lightweightvk](https://github.com/co
 
 It is intended for graphics experiments, tools and renderer prototypes—not as a full game engine.
 
+## First run: check your GPU
+
+1. Run `Compatibility.exe` with no arguments. From a GitHub Release, download it from the release assets when available. If building from source, run `GenerateSolution.bat`, open `build\Ldx12.sln`, and build `00_Compatibility`.
+2. Read the console report. It lists every DXGI adapter, summarizes the compatible, incompatible and excluded indices, and prints `Active GPU` after attempting to initialize Ldx12. When you open the executable directly, press Enter to close the console after reading it.
+3. If startup succeeds, run `01_Triangle`, the first rendering sample. No GPU configuration file is required.
+
+### GPU FAQ
+
+**What if my PC has several GPUs?**
+
+By default, Ldx12 tries hardware adapters in DXGI's high-performance order, with no brand preference. The requirements are feature level 12_0, Shader Model 6.6 and Resource Binding Tier 3. Software adapters such as WARP are listed but excluded.
+
+**How do I choose AMD or a specific card?**
+
+Set the preference in your application's `ContextDesc` before `DeviceManager::Initialize`. To request AMD by brand, set `preferredAdapterVendor = LDX12_GPU_VENDOR_AMD` and `adapterIndex = UINT32_MAX`. To choose a specific card, use its number from `Compatibility.exe`, for example `contextDesc.adapterIndex = 3`. The index is global, not the position within a brand, and takes priority over the brand preference. Recheck the list rather than saving indices permanently. `Compatibility.exe` itself does not accept selection arguments.
+
+**How do I tell two identical GPUs apart or confirm which one was used?**
+
+Compare the LUID on the `Active GPU` line with the LUID beside each numbered adapter. In your own application, print the actual name after initialization with `std::printf( "Active GPU: %s\n", manager.GetDeviceProperties().adapterName );`. This requires `<cstdio>`. Use the LUID as well if the names are identical.
+
+**What if the requested GPU cannot be used, or there is no active GPU?**
+
+An unavailable or incompatible preference falls back to another compatible hardware adapter if available. A compatible adapter does not guarantee full startup: Ldx12 also needs `dxcompiler.dll` and `dxil.dll`, for example from the x64 Windows SDK. If startup fails, the executable reports the error and shows `Active GPU: none`.
+
+For the API details, see [GPU selection and capability checks](Ldx12/docs/REFERENCE.md#gpu-selection-and-capability-checks).
+
+## Migrating to 0.5.0
+
+Run [00 Compatibility](samples/Compatibility/main.cpp) to identify the adapter before migrating. To keep the previous NVIDIA preference, set `contextDesc.preferredAdapterVendor = LDX12_GPU_VENDOR_NVIDIA;` before initialization. Use `ldx12::AdapterCompatibilityReport( report )` with a `std::string report` to inspect adapters before creating the device.
+
+Move constant buffer uploads to the render device. Pass the command buffer as the first argument and keep the same ring index.
+
+| Previous call | 0.5.0 call |
+| --- | --- |
+| `commands.SetConstantBuffer( data, ringIndex )` | `device.SetConstantBuffer( commands, data, ringIndex )` |
+| `commands.SetConstantBuffer( ptr, sizeBytes, ringIndex )` | `device.SetConstantBuffer( commands, ptr, sizeBytes, ringIndex )` |
+
+For automatic shader reload, call `desc.CacheFolder( "shaders" )` and set each stage's `sourceName` relative to that folder before creating the pipeline. See [example 30](samples/ReloadingShaderCache/main.cpp).
+
 ## Minimal setup
 
 Initialize Ldx12 from an existing Win32 window (`hwnd`):
@@ -273,5 +312,6 @@ See the [tests documentation](tests/README.md), [technical reference](Ldx12/docs
 | **20. [TriplanarMapping](samples/TriplanarMapping)**<br>[![Triplanar mapping](examples/images/20-triplanar-mapping-0.4.0.png)](samples/TriplanarMapping) |
 | **21. [ConstantBufferRings](samples/ConstantBufferRings)**<br>[![Constant buffer rings](examples/images/21-constant-buffer-rings-0.4.0.png)](samples/ConstantBufferRings) |
 | **24. [AnimatedBlur / Smol Gaussian](samples/AnimatedBlur)** — animated independent blur radii, HDR highlights, image loading and an ImGui comparison view. |
+| **30. [Reloading Shader Cache](samples/ReloadingShaderCache)** — edit the vertex colors in [Triangle.hlsl](samples/ReloadingShaderCache/shaders/Triangle.hlsl) and save to reload the running triangle. |
 
 </details>

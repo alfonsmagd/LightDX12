@@ -1,38 +1,63 @@
 #include "Ldx12/Ldx12.hpp"
 
+#include <cstdio>
 #include <exception>
 #include <string>
 
-int WINAPI wWinMain( HINSTANCE, HINSTANCE, PWSTR, int )
+int main()
 {
+	const UINT previousOutputCodePage = GetConsoleOutputCP();
+	SetConsoleOutputCP( CP_UTF8 );
+
 	ldx12::ContextDesc contextDesc{};
 	std::string report;
-	bool canContinue = false;
+	bool initialized = false;
 
 	try
 	{
-		if( ldx12::InitialTestReport( report, contextDesc ) )
+		const bool hasCompatibleAdapter = ldx12::AdapterCompatibilityReport( report, contextDesc.minimumFeatureLevel );
+		std::printf( "%s", report.c_str() );
+		std::fflush( stdout );
+
+		if( hasCompatibleAdapter )
 		{
-			ldx12::DeviceManager::Initialize( contextDesc );
+			ldx12::DeviceManager& manager = ldx12::DeviceManager::Initialize( contextDesc );
+			const ldx12::DeviceProperties& properties = manager.GetDeviceProperties();
+
+			std::printf( "\nActive GPU: %s (LUID %08lX:%08lX)\n", properties.adapterName,
+				static_cast<unsigned long>( properties.adapterLuid.HighPart ), static_cast<unsigned long>( properties.adapterLuid.LowPart ) );
 			ldx12::DeviceManager::ShutdownSingleton();
-			canContinue = true;
+			initialized = true;
 		}
 	}
 	catch( const std::exception& error )
 	{
-		report += "\nLdx12 initialization failed: ";
-		report += error.what();
-		report += '\n';
+		std::printf( "\nLdx12 startup check failed: %s\n", error.what() );
 	}
 
-	report += canContinue ? "\nLdx12 initialized successfully. You can continue with the samples." : "\nYou cannot continue with the samples.";
+	if( !initialized )
+	{
+		std::printf( "\nActive GPU: none\n" );
+	}
 
-	const int reportLength = static_cast<int>( report.size() );
-	const int wideReportLength = MultiByteToWideChar( CP_UTF8, 0, report.data(), reportLength, nullptr, 0 );
-	std::wstring wideReport( wideReportLength, L'\0' );
+	DWORD consoleProcesses[ 2 ] = {};
+	DWORD inputMode = 0;
+	DWORD outputMode = 0;
 
-	MultiByteToWideChar( CP_UTF8, 0, report.data(), reportLength, wideReport.data(), wideReportLength );
-	MessageBoxW( nullptr, wideReport.c_str(), L"Ldx12 Compatibility", MB_OK | ( canContinue ? MB_ICONINFORMATION : MB_ICONWARNING ) );
+	if( GetConsoleProcessList( consoleProcesses, 2 ) == 1 &&
+		GetConsoleMode( GetStdHandle( STD_INPUT_HANDLE ), &inputMode ) &&
+		GetConsoleMode( GetStdHandle( STD_OUTPUT_HANDLE ), &outputMode ) )
+	{
+		std::printf( "\nPress Enter to close..." );
+		std::fflush( stdout );
+		std::getchar();
+	}
 
-	return canContinue ? 0 : 1;
+	std::fflush( stdout );
+	if( previousOutputCodePage != 0 )
+	{
+		SetConsoleOutputCP( previousOutputCodePage );
+	}
+
+	return initialized ? 0 : 1;
 }

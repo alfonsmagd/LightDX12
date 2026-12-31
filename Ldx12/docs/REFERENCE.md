@@ -139,6 +139,8 @@ Initialization requires a D3D12 device supporting feature level 12_0, Shader Mod
 
 Use `InitialTestReport(contextDesc)` to check GPU compatibility before initializing Ldx12. It creates a temporary D3D12 device for each candidate as needed, prints the report to stdout and debugger output, and returns an `InitialTestResult` with adapter details and capability flags. The `InitialTestReport(report, contextDesc)` overload fills a `std::string` and returns the compatibility result for applications that display their own report.
 
+Use `AdapterCompatibilityReport(report)` to list every DXGI adapter in explicit-index order, including excluded software adapters. It probes each hardware adapter, fills the text and summarizes the indices in each category. Its return value means at least one adapter met the requirements, not that a `DeviceManager` was initialized. `Compatibility.exe` uses this report before attempting real startup.
+
 Use `DeviceManager::Initialize(contextDesc)` to select and create a compatible device, then `GetDeviceProperties()` to inspect its name, LUID, memory and Shader Model.
 
 ```cpp
@@ -158,11 +160,11 @@ The selection defaults can be changed in `Ldx12_Defines.hpp`, or overridden with
 #define LDX12_PREFERRED_GPU_INDEX UINT32_MAX
 ```
 
-Use `LDX12_GPU_VENDOR_DEFAULT`, `LDX12_GPU_VENDOR_NVIDIA` or `LDX12_GPU_VENDOR_AMD`. With `UINT32_MAX` as the index, a vendor preference selects the first compatible GPU from that vendor. If none is available, selection falls back to the first compatible hardware adapter in DXGI's `EnumAdapters1` order.
+Use `LDX12_GPU_VENDOR_DEFAULT` (no brand preference), `LDX12_GPU_VENDOR_NVIDIA` or `LDX12_GPU_VENDOR_AMD`. With `UINT32_MAX` as the index, a vendor preference selects the first compatible GPU from that vendor. If none is available, selection falls back to the first compatible hardware adapter in DXGI's unspecified order.
 
-To choose a specific GPU when several are installed, set `LDX12_PREFERRED_GPU_INDEX` to its `EnumAdapters1` index (for example `1u`). The index takes priority over the vendor flag. If that adapter is unavailable or incompatible, selection falls back to the first compatible hardware adapter in DXGI's default order. The index is global, not relative to a vendor's filtered list.
+To choose a specific GPU when several are installed, use its index from `Compatibility.exe` or `AdapterCompatibilityReport`. It is the index from `EnumAdapterByGpuPreference` with `DXGI_GPU_PREFERENCE_UNSPECIFIED` (for example `1u`). The index takes priority over the vendor flag. If that adapter is unavailable or incompatible, selection falls back to the first compatible hardware adapter in the same DXGI order. The index is global, not relative to a vendor's filtered list.
 
-`ContextDesc::preferredAdapterVendor` and `ContextDesc::adapterIndex` use these defines as defaults and can also be assigned at runtime. With no vendor or index preference, the existing `preferHighPerformanceAdapter` setting controls whether automatic selection follows DXGI's high-performance order (default) or `EnumAdapters1` order.
+`ContextDesc::preferredAdapterVendor` and `ContextDesc::adapterIndex` use these defines as defaults and can also be assigned at runtime. With no vendor or index preference, `preferHighPerformanceAdapter` controls whether automatic selection follows DXGI's high-performance order (default) or unspecified order.
 
 The standalone probe and device initialization use the same adapter selection order and capability evaluation. If every candidate fails, initialization throws `std::runtime_error` with the first recorded rejection reason or a generic compatibility message when no candidate was found. Indices may change after hardware changes, so enumerate again instead of persisting them across runs. `GetDeviceProperties().adapterLuid` identifies the selected adapter in the current Windows session.
 
