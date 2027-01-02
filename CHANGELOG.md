@@ -6,6 +6,16 @@ This file lists the main user-visible changes in each Ldx12 version.
 
 ### Added
 
+- Added `AdapterCompatibilityReport()` and `00_Compatibility` to list adapter capabilities and identify the active GPU by LUID.
+- Added in-memory and disk shader caching, automatic pipeline reload with `CacheFolder()`, and sample `30_ReloadingShaderCache`.
+
+### Changed
+
+- Adapter selection now defaults to high-performance order across vendors. Set `preferredAdapterVendor` to `LDX12_GPU_VENDOR_NVIDIA` to retain the previous preference.
+- Mipmap generation now defers UAV descriptor recycling until GPU completion.
+
+### Additional features
+
 - Added `CommandBuffer::CmdUavBarrier(TextureHandle)` to order dependent UAV accesses without changing the texture state.
 - Added `InitialTestReport()` to check GPU compatibility before initialization. Adapter selection now requires feature level 12_0, Shader Model 6.6 and Resource Binding Tier 3. The report identifies the render-pass implementation selected for a compatible device.
 - Added `24_AnimatedBlur`, an ImGui Smol Gaussian example with independent animated radii, HDR patterns, image loading and a draggable original/blur comparison.
